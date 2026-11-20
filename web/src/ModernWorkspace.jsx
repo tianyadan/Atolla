@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './styles/modern-workspace.css'
 import ManagedAgentsPanel from './ManagedAgents.jsx'
 import JellyAvatar from './JellyAvatar.jsx'
-import { jellyStateFromPhase, resolveJellyColor } from './jellyColor.js'
+import { jellyStateFromRunningPhase, resolveJellyColor } from './jellyColor.js'
 import { getAgentSession, subscribeAgentSessions } from './managedAgentSessions.js'
 import { ModernIcon } from './modernWorkspaceIcons.jsx'
 import DismissAgentModal from './DismissAgentModal.jsx'
@@ -355,7 +355,7 @@ export default function ModernWorkspace({
                     : state === 'approval'
                       ? 'waiting'
                       : state === 'running'
-                        ? jellyStateFromPhase(session.agentPhase, 'working')
+                        ? jellyStateFromRunningPhase(session.agentPhase)
                         : 'idle'
                 return (
                   <div key={item.id} className={`modern-recent-item${selected?.id === item.id ? ' active' : ''}`}>

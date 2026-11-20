@@ -1,0 +1,4 @@
+#!/bin/sh
+# 提交前检查暂存区，阻止强制添加或已跟踪的构建产物进入仓库。
+repo_root=$(git rev-parse --show-toplevel) || exit 1
+exec node "$repo_root/scripts/check-staged-artifacts.mjs"

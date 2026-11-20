@@ -1,0 +1,62 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { buildChatDisplayRows, getEnteringLiveCommandKeys } from './chatDisplayRows.js'
+
+const earlierTurn = [
+  { id: 1, role: 'user', content: '旧任务' },
+  { id: 2, role: 'command', content: 'first' },
+  { id: 3, role: 'command', content: 'second' },
+  { id: 4, role: 'assistant', content: '完成' },
+]
+
+test('sending a new message keeps the prior command group folded with a stable key', () => {
+  const before = buildChatDisplayRows(earlierTurn, false)
+  const after = buildChatDisplayRows([
+    ...earlierTurn,
+    { id: 5, role: 'user', content: '新任务' },
+  ], true)
+
+  assert.equal(before[1].kind, 'process')
+  assert.equal(after[1].kind, 'process')
+  assert.equal(after[1].key, before[1].key)
+  assert.deepEqual(after[1].cmds.map((m) => m.id), [2, 3])
+})
+
+test('only commands of the current running turn are live, then archived', () => {
+  const log = [
+    ...earlierTurn,
+    { id: 5, role: 'user', content: '新任务' },
+    { uid: 'new-command', role: 'command', content: 'third' },
+  ]
+  const running = buildChatDisplayRows(log, true)
+  const finished = buildChatDisplayRows(log, false)
+
+  assert.equal(running[1].kind, 'process')
+  assert.equal(running[4].kind, 'msg')
+  assert.equal(running[4].live, true)
+  assert.equal(finished[1].kind, 'process')
+  assert.equal(finished[4].kind, 'process')
+  assert.deepEqual(finished[4].cmds.map((m) => m.content), ['third'])
+})
+
+test('loading earlier messages does not change the identity of an existing fold', () => {
+  const oldKey = buildChatDisplayRows(earlierTurn, false)[1].key
+  const withHistory = [
+    { id: 0, role: 'system', content: '较早记录' },
+    ...earlierTurn,
+  ]
+  assert.equal(buildChatDisplayRows(withHistory, false)[2].key, oldKey)
+})
+
+test('only newly arriving live commands animate, including a batch of commands', () => {
+  const current = [...earlierTurn, { id: 5, role: 'user', content: '新任务' }]
+  const next = [
+    ...current,
+    { uid: 'cmd-a', role: 'command', content: 'first new' },
+    { uid: 'cmd-b', role: 'command', content: 'second new' },
+  ]
+  assert.deepEqual(getEnteringLiveCommandKeys(current, next, true), ['cmd-a', 'cmd-b'])
+  assert.deepEqual(getEnteringLiveCommandKeys(next, next, true), [])
+  assert.deepEqual(getEnteringLiveCommandKeys(current, next, false), [])
+  assert.deepEqual(getEnteringLiveCommandKeys([], next, true), [])
+})

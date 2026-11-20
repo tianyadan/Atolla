@@ -4,12 +4,12 @@
 
 Run a fleet of digital colleagues on your own machine. Each colleague is a local Claude, Codex, or Cursor Agent. They work inside workspaces you allow, and they ask before doing anything risky.
 
-Current release: **v0.6.5**.
+Current release: **v0.6.9**.
 
-**v0.6.5 highlights:**
-- **GitHub Idea dispatch**: Listen for Issues, recommend agents by role, capability tags, and load, with idempotent queueing, audit history, and retry support.
-- **iOS and Siri**: List agents, query progress, send tasks, ask Receptionist, and improve deep links, task plans, and Dynamic Island synchronization.
-- **Remote access improvements**: Extend site sessions to 30 days and improve mobile credentials, usage widgets, and recovery flows.
+**v0.6.9 highlights:**
+- **Smoother command output**: New commands enter one by one from the bottom with smooth scroll-following on desktop.
+- **Persistent collapsed history**: Sending a new message keeps earlier command groups folded until you expand them.
+- **Accurate running state**: A transient error phase no longer shows the pixel jellyfish in its failure frame while the agent is still running.
 
 ![Atolla architecture](docs/architecture/atolla-architecture.png)
 

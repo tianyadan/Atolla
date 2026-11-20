@@ -118,3 +118,9 @@ export function jellyStateFromPhase(phase, fallback = 'working') {
     default: return fallback
   }
 }
+
+/** 请求仍在运行时，CLI 的临时错误事件不等于整轮失败；终态错误仍由会话结束后的状态展示。 */
+export function jellyStateFromRunningPhase(phase) {
+  if (String(phase || '').toLowerCase() === 'error') return 'coding'
+  return jellyStateFromPhase(phase, 'working')
+}

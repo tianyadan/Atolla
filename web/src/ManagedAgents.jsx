@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { hasBearerToken, shouldForceLogout } from './authRequest.js'
 import AgentMarkdown from './agentMarkdown.jsx'
 import StaticHtml from './staticHtml.jsx'
@@ -9,7 +9,7 @@ import {
   assignJellyColor,
   jellyColorPayload,
   jellyStateFromAgent,
-  jellyStateFromPhase,
+  jellyStateFromRunningPhase,
   resolveJellyColor,
 } from './jellyColor.js'
 import {
@@ -42,6 +42,8 @@ import EngineUsageChip from './EngineUsageChip.jsx'
 import { runningElapsedSec } from './taskTiming.js'
 import { useLocale } from './i18n/useLocale.js'
 import { sameChatTranscriptProps } from './chatTranscriptMemo.js'
+import { buildChatDisplayRows, getEnteringLiveCommandKeys, messageKey } from './chatDisplayRows.js'
+import { collectRecentUserTurns, shouldPrefetchHistory } from './chatHistoryPaging.js'
 import TaskQueueRail from './TaskQueueRail.jsx'
 import TaskQueueChoiceSheet from './TaskQueueChoiceSheet.jsx'
 import TaskPlanConfirmSheet from './TaskPlanConfirmSheet.jsx'
@@ -70,6 +72,7 @@ import {
 
 const API = '/api'
 const PAGE_SIZE = 20
+const INITIAL_TURNS = 4
 const ENGINES = [
   { id: 'claude', label: 'Claude', color: '#D97757' },
   { id: 'codex', label: 'Codex', color: '#10a37f' },
@@ -108,12 +111,6 @@ let localMsgSeq = 0
 function localMsgUid() {
   localMsgSeq += 1
   return `u${localMsgSeq}-${Date.now().toString(36)}`
-}
-
-function messageKey(m, i) {
-  if (m?.id != null) return `db-${m.id}`
-  if (m?.uid) return m.uid
-  return `i${i}`
 }
 
 /** 思考流式节流：约 60ms 合并一次，避免每个 delta 都触发整页重渲染 */
@@ -380,12 +377,19 @@ export default function ManagedAgentsPanel({
   /** 列表请求序号：慢返回的旧轮询不能盖掉刚创建出来的员工。 */
   const agentsLoadGen = useRef(0)
   const stickBottomRef = useRef(true)
+  const scrollLogRef = useRef({ selectedId, chatLog: [] })
+  const smoothScrollTimerRef = useRef(null)
   /** 程序性滚底期间忽略 onScroll，避免把 stickBottom 误判为 false */
   const pinningScrollRef = useRef(false)
   /** 选字期间被推迟落盘的聊天快照，选区结束后补上 */
   const pendingChatLogRef = useRef(null)
   /** 上次滚底时的高度，内容没变就不重复滚 */
   const lastPinnedHeightRef = useRef(-1)
+  const historyLoadingRef = useRef(new Set())
+  const initialHistoryRef = useRef(new Set())
+  const initialHistoryDoneRef = useRef(new Set())
+  const historyErrorRef = useRef(new Set())
+  const prependAnchorRef = useRef(null)
   const viewRef = useRef({ active, selectedId, agents })
   viewRef.current = { active, selectedId: selectedId, agents }
 
@@ -796,24 +800,48 @@ export default function ManagedAgentsPanel({
     deskKickRef.current()
   }, [active, selectedId])
 
-  /**
-   * 拉取会话详情。
-   * preferDb：Ask 回合结束后以 DB 为准，丢掉 SSE 无 id 命令挂尾，避免最终回复被顶出视口。
-   */
-  async function loadDetail(id, { force = false, preferDb = false } = {}) {
+  /** 首次打开补齐四轮提问；单轮命令再多，也不会只显示最后一条回复。 */
+  async function fetchHistoryTurns(id, beforeId, turns, pageLimit = PAGE_SIZE) {
+    return collectRecentUserTurns(async (cursor, limit) => {
+      const query = new URLSearchParams({ limit: String(limit) })
+      if (cursor) query.set('before_id', String(cursor))
+      const res = await fetch(`${API}/admin/agents/${id}/messages?${query}`, { headers: authHeaders() })
+      if (res.status === 401) { onUnauthorized?.(); return null }
+      if (!res.ok) throw new Error(`加载历史消息失败 (${res.status})`)
+      return res.json()
+    }, { beforeId, turns, limit: pageLimit })
+  }
+
+  /** 拉取会话详情；preferDb 在 Ask 结束后用 DB 校准，避免 SSE 无 id 命令挂尾。 */
+  async function loadDetail(id, { force = false, preferDb = false, initial = false } = {}) {
     if (!id) return
     const local = getAgentSession(id)
-    const msgLimit = preferDb ? 100 : PAGE_SIZE
-    const msgRes = await fetch(`${API}/admin/agents/${id}/messages?limit=${msgLimit}`, { headers: authHeaders() })
-    // 会话 chatLog 按请求 id 写入，互不串台
-    if (msgRes.status === 401) { onUnauthorized?.(); return }
-    const msgData = await msgRes.json().catch(() => ({}))
-    if (!msgRes.ok) return
+    let msgData
+    if (initial) {
+      initialHistoryRef.current.add(id)
+      try {
+        msgData = await fetchHistoryTurns(id, 0, INITIAL_TURNS, 40)
+      } finally {
+        initialHistoryRef.current.delete(id)
+      }
+      if (!msgData) return
+      initialHistoryDoneRef.current.add(id)
+    } else {
+      const msgLimit = preferDb ? 100 : PAGE_SIZE
+      const msgRes = await fetch(`${API}/admin/agents/${id}/messages?limit=${msgLimit}`, { headers: authHeaders() })
+      // 会话 chatLog 按请求 id 写入，互不串台
+      if (msgRes.status === 401) { onUnauthorized?.(); return }
+      msgData = await msgRes.json().catch(() => ({}))
+      if (!msgRes.ok) return
+    }
     // 选中对话时 pc-viewer 已 mark-read；本地同步去掉蓝徽标 / 「未读」区
     setAgents((list) => list.map((a) => (a.id === id && a.task_unread ? { ...a, task_unread: false } : a)))
     // force:结束后用 DB 校准全文;若 DB 被延迟 compact 清短则保留本地流式正文
-    if (force || preferDb || !getAgentSession(id).loading) {
+    if (force || preferDb || initial || !getAgentSession(id).loading) {
       const fromDb = mapMsgs(msgData.items)
+      const current = getAgentSession(id)
+      const oldestLocal = current.chatLog.find((m) => m.id)?.id
+      const hasOlderLocal = oldestLocal && fromDb[0]?.id && Number(oldestLocal) < Number(fromDb[0].id)
       let next
       if (preferDb) {
         // 保留「加载更早」留下的、本页之前的本地消息；本页完全以 DB 时间线为准
@@ -822,7 +850,7 @@ export default function ManagedAgentsPanel({
           (m) => m?.id != null && oldestDb != null && Number(m.id) < Number(oldestDb),
         )
         next = [...olderLocal, ...fromDb]
-      } else if (force) {
+      } else if (force || (initial && current.chatLog.length)) {
         next = coalesceChatLog(getAgentSession(id).chatLog, fromDb)
       } else {
         next = fromDb
@@ -837,7 +865,7 @@ export default function ManagedAgentsPanel({
       }
       patchAgentSession(id, {
         totalMessages: msgData.total || 0,
-        hasMore: !!msgData.has_more,
+        hasMore: hasOlderLocal ? current.hasMore : !!msgData.has_more,
         convId: msgData.conversation_id || 0,
       })
     }
@@ -859,40 +887,43 @@ export default function ManagedAgentsPanel({
   }
 
   async function loadOlder() {
-    if (!selectedId || sess.loadingMore || !sess.hasMore || loading) return
+    if (!selectedId || sess.loadingMore || !sess.hasMore || loading || historyLoadingRef.current.has(selectedId) || initialHistoryRef.current.has(selectedId)) return
     // 有选区时插历史会挪动选中的文字
     if (hasTextSelection()) return
     const agentId = selectedId
     const oldestId = chatLog.find((m) => m.id)?.id
     if (!oldestId) return
     const el = boxRef.current
-    const prevH = el ? el.scrollHeight : 0
+    historyLoadingRef.current.add(agentId)
     patchAgentSession(agentId, { loadingMore: true })
     try {
-      const res = await fetch(
-        `${API}/admin/agents/${agentId}/messages?before_id=${oldestId}&limit=${PAGE_SIZE}`,
-        { headers: authHeaders() },
-      )
-      if (res.status === 401) { onUnauthorized?.(); return }
-      const d = await res.json()
+      const d = await fetchHistoryTurns(agentId, oldestId, 1)
+      if (!d) return
       const older = mapMsgs(d.items)
+      if (viewRef.current.selectedId === agentId && el && older.length) {
+        // React 提交 DOM 后再恢复锚点；请求返回时的 rAF 可能早于实际渲染。
+        prependAnchorRef.current = { agentId, el, height: el.scrollHeight, top: el.scrollTop }
+        if (el.scrollHeight > el.clientHeight) stickBottomRef.current = false
+      }
       // 始终写回发起加载的 agentId，切换选中也不会串到别人会话
       setAgentChatLog(agentId, (prev) => {
         const ids = new Set(prev.map((m) => m.id).filter(Boolean))
         const merged = [...older.filter((m) => !ids.has(m.id)), ...prev]
+        if (merged.length === prev.length) prependAnchorRef.current = null
         return merged
       })
       patchAgentSession(agentId, {
         hasMore: !!d.has_more,
         totalMessages: d.total || getAgentSession(agentId).totalMessages,
       })
-      if (viewRef.current.selectedId === agentId) {
-        requestAnimationFrame(() => {
-          if (el) el.scrollTop = el.scrollHeight - prevH
-        })
-      }
+      historyErrorRef.current.delete(agentId)
+    } catch {
+      // 滚动触发的请求失败后保留旧消息，下次滚动可重试。
+      prependAnchorRef.current = null
+      historyErrorRef.current.add(agentId)
     } finally {
       patchAgentSession(agentId, { loadingMore: false })
+      historyLoadingRef.current.delete(agentId)
     }
   }
 
@@ -978,7 +1009,7 @@ export default function ManagedAgentsPanel({
     setRulesDraft(selected.rules_prompt || '')
     setPolicyDraft(policyFromAgent(selected))
     // 隐藏时不拉详情；回到前台由 kick 补上
-    if (document.visibilityState === 'visible') loadDetail(selected.id)
+    if (document.visibilityState === 'visible') void loadDetail(selected.id, { initial: true }).catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, conversationRefreshKey, selected?.id])
 
@@ -991,10 +1022,29 @@ export default function ManagedAgentsPanel({
     setLightboxSrc('')
     // 换人后高度缓存作废，否则可能跳过首次贴底
     lastPinnedHeightRef.current = -1
+    stickBottomRef.current = true
   }, [selectedId])
 
-  /** 把对话区钉在底部（双 rAF 等用户气泡 / RunStatus 布局完成） */
-  function scrollChatToBottom() {
+  useLayoutEffect(() => {
+    const anchor = prependAnchorRef.current
+    if (!anchor) return
+    prependAnchorRef.current = null
+    if (anchor.agentId !== selectedId || anchor.el !== boxRef.current) return
+    pinningScrollRef.current = true
+    anchor.el.scrollTop = anchor.top + anchor.el.scrollHeight - anchor.height
+    requestAnimationFrame(() => { pinningScrollRef.current = false })
+  }, [chatLog, selectedId])
+
+  useEffect(() => {
+    const el = boxRef.current
+    if (!active || !selectedId || !chatLog.length || !sess.hasMore || sess.loadingMore || loading || initialHistoryRef.current.has(selectedId) || historyErrorRef.current.has(selectedId)) return
+    if (el && shouldPrefetchHistory(el.scrollTop, el.clientHeight, el.scrollHeight, true)) void loadOlder()
+    // 用 chatLog 的更新持续补齐短对话，不需要显示手动加载按钮。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, selectedId, chatLog, sess.hasMore, sess.loadingMore, loading])
+
+  /** 新命令柔和跟随；其他更新仍用双 rAF 等用户气泡 / RunStatus 布局完成。 */
+  function scrollChatToBottom(smooth = false) {
     stickBottomRef.current = true
     const el = boxRef.current
     // 按住鼠标（可能正要拖选）或有选区时都不许滚，滚底会把锚点带走
@@ -1003,6 +1053,12 @@ export default function ManagedAgentsPanel({
     if (el.scrollHeight === lastPinnedHeightRef.current) return
     lastPinnedHeightRef.current = el.scrollHeight
     pinningScrollRef.current = true
+    window.clearTimeout(smoothScrollTimerRef.current)
+    if (smooth && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+      smoothScrollTimerRef.current = window.setTimeout(() => { pinningScrollRef.current = false }, 360)
+      return
+    }
     const pin = () => { el.scrollTop = el.scrollHeight }
     pin()
     requestAnimationFrame(() => {
@@ -1015,10 +1071,16 @@ export default function ManagedAgentsPanel({
   }
 
   useEffect(() => {
+    const previous = scrollLogRef.current
+    scrollLogRef.current = { selectedId, chatLog }
     if (!active || !stickBottomRef.current) return
-    scrollChatToBottom()
+    const hasNewCommand = previous.selectedId === selectedId
+      && getEnteringLiveCommandKeys(previous.chatLog, chatLog, loading).length > 0
+    scrollChatToBottom(hasNewCommand)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatLog, loading, active, permQueue.length])
+  }, [chatLog, loading, active, selectedId, permQueue.length])
+
+  useEffect(() => () => window.clearTimeout(smoothScrollTimerRef.current), [])
 
   // 选区结束（或松手且没有选区）时，把选字期间攒下的聊天快照补进去
   useEffect(() => {
@@ -1133,7 +1195,8 @@ export default function ManagedAgentsPanel({
         // SSE 存活（有 abort）禁止 loadDetail；无 abort 的后台恢复仍要校准消息
         if (local.abort) return
         if (!hasBearerToken(authHeaders())) return
-        await loadDetail(sid, { force: true })
+        if (initialHistoryRef.current.has(sid)) return
+        await loadDetail(sid, initialHistoryDoneRef.current.has(sid) ? { force: true } : { initial: true })
       } catch {
         // 同上：避免 unhandledrejection
       }
@@ -1198,7 +1261,7 @@ export default function ManagedAgentsPanel({
     // 阈值略放宽：亚像素 / RunStatus 增高时仍视为贴底
     stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96
     // 划选时不往光标上方插历史消息，否则选区会被撑大
-    if (el.scrollTop < 40 && !hasTextSelection()) loadOlder()
+    if (sess.hasMore && shouldPrefetchHistory(el.scrollTop, el.clientHeight, el.scrollHeight) && !hasTextSelection()) void loadOlder()
   }
 
   async function createAgent(e) {
@@ -2517,7 +2580,7 @@ export default function ManagedAgentsPanel({
                     color={resolveJellyColor(selected)}
                     size={36}
                     state={sess.loading
-                      ? jellyStateFromPhase(sess.agentPhase, 'working')
+                      ? jellyStateFromRunningPhase(sess.agentPhase)
                       : sess.celebrationEndsAt > Date.now()
                         ? 'celebrate'
                         : jellyStateFromAgent(selected)}
@@ -2633,15 +2696,12 @@ export default function ManagedAgentsPanel({
               )}
 
               {!workflowBusy && (
-              <div className="chatbox ma-chatbox" ref={boxRef} onScroll={onChatScroll}>
-                {sess.loadingMore && <p className="thinking">加载更早消息…</p>}
-                {sess.hasMore && !sess.loadingMore && (
-                  <button type="button" className="ma-load-more" onClick={loadOlder}>加载更早</button>
-                )}
+              <div className="chatbox ma-chatbox" ref={boxRef} onScroll={onChatScroll} aria-busy={sess.loadingMore}>
                 {chatLog.length === 0 && !loading && (
                   <p className="empty-chat">给同事下达任务后，需授权的命令会在此确认</p>
                 )}
                 <ChatTranscriptRows
+                  key={`${selectedId}-${conversationRefreshKey}`}
                   chatLog={chatLog}
                   loading={loading}
                   selected={selected}
@@ -3517,11 +3577,31 @@ function commandPreview(content, max = 72) {
 const ChatTranscriptRows = memo(function ChatTranscriptRows({
   chatLog, loading, selected, selectedId, authHeaders, onOpenImage,
 }) {
+  const previousLogRef = useRef(chatLog)
+  const commandNodesRef = useRef(new Map())
+  useLayoutEffect(() => {
+    const entering = getEnteringLiveCommandKeys(previousLogRef.current, chatLog, loading)
+    previousLogRef.current = chatLog
+    if (!entering.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    entering.forEach((key, i) => {
+      commandNodesRef.current.get(key)?.animate(
+        [{ opacity: 0, transform: 'translateY(12px)' }, { opacity: .95, transform: 'translateY(0)' }],
+        { duration: 220, delay: Math.min(i, 5) * 36, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'backwards' },
+      )
+    })
+  }, [chatLog, loading])
   return buildChatDisplayRows(chatLog, loading).map((row) => (
     row.kind === 'process' ? (
       <ProcessFold key={`${selectedId}-${row.key}`} commands={row.cmds} />
     ) : (
-      <div key={`${selectedId}-${row.key}`} className={`msg ${row.m.role} ${row.m.decision === 'deny' ? 'cmd-denied' : ''} ${row.m.role === 'assistant' ? 'ma-flat' : ''}`}>
+      <div
+        key={`${selectedId}-${row.key}`}
+        ref={row.live ? (node) => {
+          if (node) commandNodesRef.current.set(row.key, node)
+          else commandNodesRef.current.delete(row.key)
+        } : undefined}
+        className={`msg ${row.m.role} ${row.m.decision === 'deny' ? 'cmd-denied' : ''} ${row.m.role === 'assistant' ? 'ma-flat' : ''}`}
+      >
         <div className="msg-label">
           <span>
             {row.m.role === 'invoke_quote' && (
@@ -3562,7 +3642,7 @@ const ChatTranscriptRows = memo(function ChatTranscriptRows({
                 risk={row.m.risk}
                 meaning={row.m.meaning}
                 note={row.m.note}
-                live={loading}
+                live={row.live}
               />
             </div>
           </div>
@@ -3596,37 +3676,6 @@ const ChatTranscriptRows = memo(function ChatTranscriptRows({
     )
   ))
 }, sameChatTranscriptProps)
-
-/**
- * 将本轮（最近一条 user 之后）的连续 command 在回合结束后收成「运行过程」折叠块；
- * 运行中仍逐条展示，便于看命令执行。
- */
-function buildChatDisplayRows(chatLog, loading) {
-  const list = Array.isArray(chatLog) ? chatLog : []
-  let lastUser = -1
-  for (let k = 0; k < list.length; k++) {
-    if (list[k]?.role === 'user') lastUser = k
-  }
-  const rows = []
-  let i = 0
-  while (i < list.length) {
-    const m = list[i]
-    if (!loading && m?.role === 'command' && i > lastUser) {
-      const cmds = []
-      let j = i
-      while (j < list.length && list[j]?.role === 'command') {
-        cmds.push(list[j])
-        j += 1
-      }
-      rows.push({ kind: 'process', cmds, key: `process-${i}-${cmds.length}` })
-      i = j
-      continue
-    }
-    rows.push({ kind: 'msg', m, key: messageKey(m, i) })
-    i += 1
-  }
-  return rows
-}
 
 /** 命令框：运行中展开；回合结束后自动折叠（仍可点开）。审批卡用 startExpanded。 */
 function CmdBlock({ content, risk, meaning, decision, note, startExpanded = false, live = false }) {
@@ -3819,7 +3868,7 @@ function RunStatus({ interrupting, runSec, taskTokens, phase = '', jellyColor = 
         className="ma-thinking-jelly"
         color={jellyColor}
         size={18}
-        state={jellyStateFromPhase(phase, 'working')}
+        state={jellyStateFromRunningPhase(phase)}
       />
       <span className="ma-thinking-text">{phrase}</span>
       {runSec > 0 && <span className="ma-thinking-sec">{fmtSec(runSec)}</span>}

@@ -8,6 +8,7 @@ import {
   jellyColorPayload,
   jellyStateFromAgent,
   jellyStateFromPhase,
+  jellyStateFromRunningPhase,
   normalizeJellyColor,
   resolveJellyColor,
 } from './jellyColor.js'
@@ -102,4 +103,11 @@ test('jellyStateFromPhase 为正常思考使用中性工作动画并保留其他
   assert.equal(jellyStateFromPhase('idle'), 'idle')
   assert.equal(jellyStateFromPhase('celebrate'), 'celebrate')
   assert.equal(jellyStateFromPhase('unknown', 'working'), 'working')
+})
+
+test('运行中的临时错误阶段不会让头像显示出错帧', () => {
+  assert.equal(jellyStateFromRunningPhase('error'), 'coding')
+  assert.equal(jellyStateFromRunningPhase('thinking'), 'coding')
+  assert.equal(jellyStateFromRunningPhase('waiting'), 'waiting')
+  assert.equal(jellyStateFromPhase('error'), 'error')
 })
