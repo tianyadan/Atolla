@@ -25,6 +25,7 @@
     "@capacitor/keyboard": "^7.0.3",
     "@capacitor/splash-screen": "^7.0.3",
     "@capacitor/status-bar": "^7.0.3",
+    "fabric": "6.9.1",
     "marked": "^15.0.12",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
