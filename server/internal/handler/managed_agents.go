@@ -415,6 +415,65 @@ func (h *Handler) AdminAgentsMessages(c *gin.Context) {
 	})
 }
 
+// AdminAgentsTimeline 返回 PC 对话骨架；命令只聚合成执行过程摘要，不返回正文。
+func (h *Handler) AdminAgentsTimeline(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	a, err := h.svc.Store.GetManagedAgent(c.Request.Context(), id)
+	if err != nil || a == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		return
+	}
+	if a.ConversationID == 0 {
+		c.JSON(http.StatusOK, gin.H{"items": []store.TimelineItem{}, "conversation_id": 0, "total": 0, "has_more": false})
+		return
+	}
+	beforeID, _ := strconv.ParseInt(c.DefaultQuery("before_id", "0"), 10, 64)
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	items, total, hasMore, err := h.svc.Store.TimelinePage(c.Request.Context(), a.ConversationID, beforeID, limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if items == nil {
+		items = []store.TimelineItem{}
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"items": items, "conversation_id": a.ConversationID,
+		"total": total, "has_more": hasMore, "limit": limit,
+	})
+}
+
+// AdminAgentsProcessCommands 按执行过程范围分页返回命令，默认最近 50 条。
+func (h *Handler) AdminAgentsProcessCommands(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	a, err := h.svc.Store.GetManagedAgent(c.Request.Context(), id)
+	if err != nil || a == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		return
+	}
+	firstID, _ := strconv.ParseInt(c.Query("first_id"), 10, 64)
+	lastID, _ := strconv.ParseInt(c.Query("last_id"), 10, 64)
+	if firstID <= 0 || lastID < firstID {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid command range"})
+		return
+	}
+	beforeID, _ := strconv.ParseInt(c.DefaultQuery("before_id", "0"), 10, 64)
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	items, total, hasMore, err := h.svc.Store.ProcessCommandsPage(
+		c.Request.Context(), a.ConversationID, firstID, lastID, beforeID, limit,
+	)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if items == nil {
+		items = []store.Message{}
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"items": items, "total": total, "has_more": hasMore, "limit": limit,
+	})
+}
+
 // AdminAgentsFile 读取数字员工工作区内的图片(鉴权;防目录穿越)。
 func (h *Handler) AdminAgentsFile(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
@@ -548,7 +607,7 @@ func (h *Handler) AdminAgentsAsk(c *gin.Context) {
 						continue
 					}
 					payload = map[string]interface{}{
-						"type": "command", "tool_name": ev.Req.ToolName, "summary": ev.Req.Summary,
+						"type": "command", "message_id": ev.Req.MessageID, "tool_name": ev.Req.ToolName, "summary": ev.Req.Summary,
 						"decision": ev.Req.Decision, "decided_by": ev.Req.DecidedBy,
 						"risk": ev.Req.Risk, "meaning": ev.Req.Meaning,
 					}

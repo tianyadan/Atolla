@@ -63,7 +63,7 @@ func (h *Handler) groupChatSSE(c *gin.Context, groupConv int64, run func(send fu
 							continue
 						}
 						payload = map[string]interface{}{
-							"type": "command", "tool_name": ev.Req.ToolName, "summary": ev.Req.Summary,
+							"type": "command", "message_id": ev.Req.MessageID, "tool_name": ev.Req.ToolName, "summary": ev.Req.Summary,
 							"decision": ev.Req.Decision, "decided_by": ev.Req.DecidedBy,
 							"risk": ev.Req.Risk, "meaning": ev.Req.Meaning,
 						}

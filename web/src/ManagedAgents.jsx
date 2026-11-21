@@ -42,8 +42,15 @@ import EngineUsageChip from './EngineUsageChip.jsx'
 import { runningElapsedSec } from './taskTiming.js'
 import { useLocale } from './i18n/useLocale.js'
 import { sameChatTranscriptProps } from './chatTranscriptMemo.js'
+import {
+  readComposerDraft,
+  readComposerImages,
+  writeComposerDraft,
+  writeComposerImages,
+} from './composerDrafts.js'
 import { buildChatDisplayRows, getEnteringLiveCommandKeys, messageKey } from './chatDisplayRows.js'
-import { collectRecentUserTurns, shouldPrefetchHistory } from './chatHistoryPaging.js'
+import { shouldPrefetchHistory } from './chatHistoryPaging.js'
+import { boundChatLog, nextHistoryWheelState } from './chatTimelineWindow.js'
 import TaskQueueRail from './TaskQueueRail.jsx'
 import TaskQueueChoiceSheet from './TaskQueueChoiceSheet.jsx'
 import TaskPlanConfirmSheet from './TaskPlanConfirmSheet.jsx'
@@ -72,7 +79,9 @@ import {
 
 const API = '/api'
 const PAGE_SIZE = 20
-const INITIAL_TURNS = 4
+const INITIAL_TIMELINE_SIZE = 40
+const MAX_RESIDENT_MESSAGES = 200
+const PROCESS_PAGE_SIZE = 50
 const ENGINES = [
   { id: 'claude', label: 'Claude', color: '#D97757' },
   { id: 'codex', label: 'Codex', color: '#10a37f' },
@@ -88,6 +97,61 @@ const JOB_ROLES = [
   { value: '设计', key: 'design' },
   { value: '文档', key: 'docs' },
 ]
+
+function mapStoredMessages(items) {
+  return (items || []).map((m) => {
+    let meta = null
+    if (m.meta_json) {
+      try { meta = typeof m.meta_json === 'string' ? JSON.parse(m.meta_json) : m.meta_json } catch { /* ignore */ }
+    }
+    const base = {
+      id: m.id,
+      cursorId: Number(m.cursor_id) || Number(m.id) || 0,
+      turnId: Number(m.turn_id) || 0,
+      role: m.role,
+      content: m.content,
+      status: m.status,
+      time: m.created_at ? new Date(m.created_at).getTime() : 0,
+      replySec: m.reply_ms ? Math.round(m.reply_ms / 1000) : null,
+      note: m.note,
+      calleeId: meta?.callee_id,
+      calleeName: meta?.callee_name,
+      callerName: meta?.caller_name,
+      attachments: Array.isArray(meta?.attachments) ? meta.attachments : [],
+      collapsed: m.role === 'invoke_quote',
+    }
+    if (m.role === 'process') {
+      return {
+        ...base,
+        commandCount: Number(m.command_count) || 0,
+        firstCommandId: Number(m.first_command_id) || 0,
+        lastCommandId: Number(m.last_command_id) || 0,
+      }
+    }
+    if (m.role === 'command' && typeof m.content === 'string' && m.content.trim().startsWith('{')) {
+      try {
+        const cmd = JSON.parse(m.content)
+        return {
+          ...base,
+          content: cmd.command || m.content,
+          decision: cmd.decision || (m.status === 'denied' ? 'deny' : 'allow'),
+          decidedBy: cmd.by || '',
+          risk: cmd.risk || '',
+          meaning: cmd.meaning || '',
+          note: cmd.note || m.note,
+        }
+      } catch { /* plain text */ }
+    }
+    if (m.role === 'command' && m.status === 'denied') {
+      return { ...base, decision: 'deny' }
+    }
+    return base
+  })
+}
+
+function timelineCursor(message) {
+  return Number(message?.cursorId) || Number(message?.id) || 0
+}
 
 /**
  * 模型目录的 label 可能是“名称 — 功能说明”。下拉框只承担选择职责，
@@ -318,7 +382,15 @@ export default function ManagedAgentsPanel({
   const [taskQueueBadge, setTaskQueueBadge] = useState(0)
   const [runtimeDetailOpen, setRuntimeDetailOpen] = useState(false)
   const pendingQueueNextRef = useRef(null)
-  const [question, setQuestion] = useState('')
+  // 输入草稿只保存在当前页面内，并按数字人隔离；切换后不会串到其他对话。
+  const [composerDrafts, setComposerDrafts] = useState({})
+  const question = readComposerDraft(composerDrafts, selectedId)
+  function setQuestionForAgent(agentId, nextValue) {
+    setComposerDrafts((drafts) => writeComposerDraft(drafts, agentId, nextValue))
+  }
+  function setQuestion(nextValue) {
+    setQuestionForAgent(selectedId, nextValue)
+  }
   const [createOpen, setCreateOpen] = useState(false)
   const [talentMarketOpen, setTalentMarketOpen] = useState(false)
   const [copyOpen, setCopyOpen] = useState(false)
@@ -353,7 +425,13 @@ export default function ManagedAgentsPanel({
   /** @ 3～5 人时的「生成群聊」岔路；null=未弹出 */
   const [groupOffer, setGroupOffer] = useState(null) // { memberIds, question, attachments }
   const [groupCreating, setGroupCreating] = useState(false)
-  const [pendingImages, setPendingImages] = useState([])
+  const [composerImageDrafts, setComposerImageDrafts] = useState({})
+  const composerImageDraftsRef = useRef(composerImageDrafts)
+  composerImageDraftsRef.current = composerImageDrafts
+  const pendingImages = readComposerImages(composerImageDrafts, selectedId)
+  function setPendingImagesForAgent(agentId, nextValue) {
+    setComposerImageDrafts((drafts) => writeComposerImages(drafts, agentId, nextValue))
+  }
   const [lightboxSrc, setLightboxSrc] = useState('')
   const [attachBusy, setAttachBusy] = useState(false)
   const composerRef = useRef(null)
@@ -386,6 +464,7 @@ export default function ManagedAgentsPanel({
   /** 上次滚底时的高度，内容没变就不重复滚 */
   const lastPinnedHeightRef = useRef(-1)
   const historyLoadingRef = useRef(new Set())
+  const historyWheelRef = useRef(0)
   const initialHistoryRef = useRef(new Set())
   const initialHistoryDoneRef = useRef(new Set())
   const historyErrorRef = useRef(new Set())
@@ -705,47 +784,6 @@ export default function ManagedAgentsPanel({
     })
   }
 
-  function mapMsgs(items) {
-    return (items || []).map((m) => {
-      let meta = null
-      if (m.meta_json) {
-        try { meta = typeof m.meta_json === 'string' ? JSON.parse(m.meta_json) : m.meta_json } catch { /* ignore */ }
-      }
-      const base = {
-        id: m.id,
-        role: m.role,
-        content: m.content,
-        status: m.status,
-        time: m.created_at ? new Date(m.created_at).getTime() : 0,
-        replySec: m.reply_ms ? Math.round(m.reply_ms / 1000) : null,
-        note: m.note,
-        calleeId: meta?.callee_id,
-        calleeName: meta?.callee_name,
-        callerName: meta?.caller_name,
-        attachments: Array.isArray(meta?.attachments) ? meta.attachments : [],
-        collapsed: m.role === 'invoke_quote',
-      }
-      if (m.role === 'command' && typeof m.content === 'string' && m.content.trim().startsWith('{')) {
-        try {
-          const cmd = JSON.parse(m.content)
-          return {
-            ...base,
-            content: cmd.command || m.content,
-            decision: cmd.decision || (m.status === 'denied' ? 'deny' : 'allow'),
-            decidedBy: cmd.by || '',
-            risk: cmd.risk || '',
-            meaning: cmd.meaning || '',
-            note: cmd.note || m.note,
-          }
-        } catch { /* plain text */ }
-      }
-      if (m.role === 'command' && m.status === 'denied') {
-        return { ...base, decision: 'deny' }
-      }
-      return base
-    })
-  }
-
   const authHeadersRef = useRef(authHeaders)
   authHeadersRef.current = authHeaders
   /** runtime / pending / task-plan 单飞；主名单轮询在自己的 effect 里另建一把 */
@@ -800,16 +838,14 @@ export default function ManagedAgentsPanel({
     deskKickRef.current()
   }, [active, selectedId])
 
-  /** 首次打开补齐四轮提问；单轮命令再多，也不会只显示最后一条回复。 */
-  async function fetchHistoryTurns(id, beforeId, turns, pageLimit = PAGE_SIZE) {
-    return collectRecentUserTurns(async (cursor, limit) => {
-      const query = new URLSearchParams({ limit: String(limit) })
-      if (cursor) query.set('before_id', String(cursor))
-      const res = await fetch(`${API}/admin/agents/${id}/messages?${query}`, { headers: authHeaders() })
-      if (res.status === 401) { onUnauthorized?.(); return null }
-      if (!res.ok) throw new Error(`加载历史消息失败 (${res.status})`)
-      return res.json()
-    }, { beforeId, turns, limit: pageLimit })
+  /** 对话骨架不携带命令正文，历史执行过程由用户展开后再单独分页。 */
+  async function fetchTimelinePage(id, beforeId = 0, limit = PAGE_SIZE) {
+    const query = new URLSearchParams({ limit: String(limit) })
+    if (beforeId) query.set('before_id', String(beforeId))
+    const res = await fetch(`${API}/admin/agents/${id}/timeline?${query}`, { headers: authHeaders() })
+    if (res.status === 401) { onUnauthorized?.(); return null }
+    if (!res.ok) throw new Error(`加载历史消息失败 (${res.status})`)
+    return res.json()
   }
 
   /** 拉取会话详情；preferDb 在 Ask 结束后用 DB 校准，避免 SSE 无 id 命令挂尾。 */
@@ -820,7 +856,7 @@ export default function ManagedAgentsPanel({
     if (initial) {
       initialHistoryRef.current.add(id)
       try {
-        msgData = await fetchHistoryTurns(id, 0, INITIAL_TURNS, 40)
+        msgData = await fetchTimelinePage(id, 0, INITIAL_TIMELINE_SIZE)
       } finally {
         initialHistoryRef.current.delete(id)
       }
@@ -828,28 +864,30 @@ export default function ManagedAgentsPanel({
       initialHistoryDoneRef.current.add(id)
     } else {
       const msgLimit = preferDb ? 100 : PAGE_SIZE
-      const msgRes = await fetch(`${API}/admin/agents/${id}/messages?limit=${msgLimit}`, { headers: authHeaders() })
-      // 会话 chatLog 按请求 id 写入，互不串台
-      if (msgRes.status === 401) { onUnauthorized?.(); return }
-      msgData = await msgRes.json().catch(() => ({}))
-      if (!msgRes.ok) return
+      msgData = await fetchTimelinePage(id, 0, msgLimit)
+      if (!msgData) return
     }
     // 选中对话时 pc-viewer 已 mark-read；本地同步去掉蓝徽标 / 「未读」区
     setAgents((list) => list.map((a) => (a.id === id && a.task_unread ? { ...a, task_unread: false } : a)))
     // force:结束后用 DB 校准全文;若 DB 被延迟 compact 清短则保留本地流式正文
     if (force || preferDb || initial || !getAgentSession(id).loading) {
-      const fromDb = mapMsgs(msgData.items)
+      const fromDb = mapStoredMessages(msgData.items)
       const current = getAgentSession(id)
-      const oldestLocal = current.chatLog.find((m) => m.id)?.id
-      const hasOlderLocal = oldestLocal && fromDb[0]?.id && Number(oldestLocal) < Number(fromDb[0].id)
+      const oldestLocal = current.chatLog.find((m) => m.id)
+      const oldestLocalCursor = timelineCursor(oldestLocal)
+      const oldestDbCursor = timelineCursor(fromDb[0])
+      const hasOlderLocal = oldestLocalCursor && oldestDbCursor && oldestLocalCursor < oldestDbCursor
       let next
-      if (preferDb) {
-        // 保留「加载更早」留下的、本页之前的本地消息；本页完全以 DB 时间线为准
-        const oldestDb = fromDb[0]?.id
+      if (preferDb || fromDb.some((m) => m.role === 'process')) {
+        // 保留已加载的更早骨架；SSE 命令由 process 摘要替换并释放。
         const olderLocal = (getAgentSession(id).chatLog || []).filter(
-          (m) => m?.id != null && oldestDb != null && Number(m.id) < Number(oldestDb),
+          (m) => m?.id != null && m.role !== 'command'
+            && oldestDbCursor > 0 && timelineCursor(m) < oldestDbCursor,
         )
-        next = [...olderLocal, ...fromDb]
+        const pendingLocal = (getAgentSession(id).chatLog || []).filter(
+          (m) => m?.id == null && m.role !== 'command',
+        )
+        next = coalesceChatLog([...olderLocal, ...pendingLocal], fromDb)
       } else if (force || (initial && current.chatLog.length)) {
         next = coalesceChatLog(getAgentSession(id).chatLog, fromDb)
       } else {
@@ -891,15 +929,16 @@ export default function ManagedAgentsPanel({
     // 有选区时插历史会挪动选中的文字
     if (hasTextSelection()) return
     const agentId = selectedId
-    const oldestId = chatLog.find((m) => m.id)?.id
+    const oldest = chatLog.find((m) => m.id)
+    const oldestId = timelineCursor(oldest)
     if (!oldestId) return
     const el = boxRef.current
     historyLoadingRef.current.add(agentId)
     patchAgentSession(agentId, { loadingMore: true })
     try {
-      const d = await fetchHistoryTurns(agentId, oldestId, 1)
+      const d = await fetchTimelinePage(agentId, oldestId, PAGE_SIZE)
       if (!d) return
-      const older = mapMsgs(d.items)
+      const older = mapStoredMessages(d.items).map((m) => ({ ...m, historyEntering: true }))
       if (viewRef.current.selectedId === agentId && el && older.length) {
         // React 提交 DOM 后再恢复锚点；请求返回时的 rAF 可能早于实际渲染。
         prependAnchorRef.current = { agentId, el, height: el.scrollHeight, top: el.scrollTop }
@@ -937,6 +976,7 @@ export default function ManagedAgentsPanel({
   // 切换数字人时先清理旧队列徽标，等待新队列状态回传。
   useEffect(() => {
     setTaskQueueBadge(0)
+    setMentionOpen(false)
   }, [selectedId])
 
   // 从「数字人管理」卡片 / 灵动岛跳转：选中并打开设置 / 招聘；顺带补拉审批
@@ -1013,17 +1053,18 @@ export default function ManagedAgentsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, conversationRefreshKey, selected?.id])
 
-  // 切换同事时清空未发送贴图
+  // 切换数字人只更换图片草稿桶；预览 URL 留到删除、发送或页面卸载时释放。
   useEffect(() => {
-    setPendingImages((prev) => {
-      revokePendingImages(prev)
-      return []
-    })
     setLightboxSrc('')
+    historyWheelRef.current = 0
     // 换人后高度缓存作废，否则可能跳过首次贴底
     lastPinnedHeightRef.current = -1
     stickBottomRef.current = true
   }, [selectedId])
+
+  useEffect(() => () => {
+    Object.values(composerImageDraftsRef.current).forEach((items) => revokePendingImages(items))
+  }, [])
 
   useLayoutEffect(() => {
     const anchor = prependAnchorRef.current
@@ -1034,14 +1075,6 @@ export default function ManagedAgentsPanel({
     anchor.el.scrollTop = anchor.top + anchor.el.scrollHeight - anchor.height
     requestAnimationFrame(() => { pinningScrollRef.current = false })
   }, [chatLog, selectedId])
-
-  useEffect(() => {
-    const el = boxRef.current
-    if (!active || !selectedId || !chatLog.length || !sess.hasMore || sess.loadingMore || loading || initialHistoryRef.current.has(selectedId) || historyErrorRef.current.has(selectedId)) return
-    if (el && shouldPrefetchHistory(el.scrollTop, el.clientHeight, el.scrollHeight, true)) void loadOlder()
-    // 用 chatLog 的更新持续补齐短对话，不需要显示手动加载按钮。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, selectedId, chatLog, sess.hasMore, sess.loadingMore, loading])
 
   /** 新命令柔和跟随；其他更新仍用双 rAF 等用户气泡 / RunStatus 布局完成。 */
   function scrollChatToBottom(smooth = false) {
@@ -1262,6 +1295,18 @@ export default function ManagedAgentsPanel({
     stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96
     // 划选时不往光标上方插历史消息，否则选区会被撑大
     if (sess.hasMore && shouldPrefetchHistory(el.scrollTop, el.clientHeight, el.scrollHeight) && !hasTextSelection()) void loadOlder()
+  }
+
+  /** 折叠后没有滚动条时，向上滚轮/触控板过滚仍可加载一页历史。 */
+  function onChatWheel(event) {
+    const el = boxRef.current
+    if (!el) return
+    const state = nextHistoryWheelState(historyWheelRef.current, event.deltaY, {
+      atTop: el.scrollTop <= 1,
+      canLoad: !!sess.hasMore && !sess.loadingMore && !loading && !hasTextSelection(),
+    })
+    historyWheelRef.current = state.accumulated
+    if (state.trigger) void loadOlder()
   }
 
   async function createAgent(e) {
@@ -1953,20 +1998,30 @@ export default function ManagedAgentsPanel({
         patchAgentSession(agentId, {
           runtimeDetail: recordRuntimeTool(local.runtimeDetail, ev),
         })
-        setAgentChatLog(agentId, (prev) => [
-          ...prev,
-          {
-            role: 'command',
-            content: ev.summary || ev.tool_name,
-            decision: ev.decision || 'allow',
-            decidedBy: ev.decided_by || '',
-            risk: ev.risk || '',
-            meaning: ev.meaning || '',
-            note: ev.note || ev.output || '',
-            time: Date.now(),
-            uid: localMsgUid(),
-          },
-        ])
+        let released = false
+        setAgentChatLog(agentId, (prev) => {
+          const next = [
+            ...prev,
+            {
+              id: Number(ev.message_id) || undefined,
+              cursorId: Number(ev.message_id) || 0,
+              role: 'command',
+              content: ev.summary || ev.tool_name,
+              decision: ev.decision || 'allow',
+              decidedBy: ev.decided_by || '',
+              risk: ev.risk || '',
+              meaning: ev.meaning || '',
+              note: ev.note || ev.output || '',
+              time: Date.now(),
+              uid: localMsgUid(),
+            },
+          ]
+          if (!stickBottomRef.current) return next
+          const bounded = boundChatLog(next, MAX_RESIDENT_MESSAGES)
+          released = bounded.length < next.length
+          return bounded
+        })
+        if (released) patchAgentSession(agentId, { hasMore: true })
       } else if (ev.type === 'permission_resolved') {
         patchAgentSession(agentId, {
           permQueue: (getAgentSession(agentId).permQueue || []).filter((p) => p.request_id !== ev.request_id),
@@ -2156,10 +2211,11 @@ export default function ManagedAgentsPanel({
   /** 粘贴/拖入图片加入预览 */
   function ingestComposerImages(files) {
     if (!files?.length) return
-    setPendingImages((prev) => {
+    const agentId = selectedId
+    setPendingImagesForAgent(agentId, (prev) => {
       const { next, overflow } = appendPendingImages(prev, files)
       if (overflow) {
-        patchAgentSession(selectedId, { error: `最多附带 ${MAX_CHAT_IMAGES} 张图片` })
+        patchAgentSession(agentId, { error: `最多附带 ${MAX_CHAT_IMAGES} 张图片` })
       }
       return next
     })
@@ -2186,7 +2242,7 @@ export default function ManagedAgentsPanel({
   }
 
   function removePendingImage(localId) {
-    setPendingImages((prev) => {
+    setPendingImagesForAgent(selectedId, (prev) => {
       const hit = prev.find((x) => x.localId === localId)
       if (hit) revokePendingImages([hit])
       return prev.filter((x) => x.localId !== localId)
@@ -2203,7 +2259,7 @@ export default function ManagedAgentsPanel({
 
   useEffect(() => {
     autosizeComposer()
-  }, [question])
+  }, [question, selectedId])
 
   /** 输入 @ 时弹出同事列表 */
   function onComposerChange(e) {
@@ -2258,7 +2314,7 @@ export default function ManagedAgentsPanel({
         atts = await ensureUploadedAttachments(
           pending,
           (localId, patch) => {
-            setPendingImages((prev) => prev.map((x) => (x.localId === localId ? { ...x, ...patch } : x)))
+            setPendingImagesForAgent(id, (prev) => prev.map((x) => (x.localId === localId ? { ...x, ...patch } : x)))
           },
           { endpoint: `${API}/admin/chat-images`, headers: authHeaders() },
         )
@@ -2273,14 +2329,14 @@ export default function ManagedAgentsPanel({
     if (s.loading) {
       const { canOfferGroup } = buildGroupMemberSet(id, q)
       setTqChoice({ question: q, attachments: atts, hideEnqueue: !!canOfferGroup })
-      setQuestion('')
+      setQuestionForAgent(id, '')
       revokePendingImages(pending)
-      setPendingImages([])
+      setPendingImagesForAgent(id, [])
       return
     }
-    setQuestion('')
+    setQuestionForAgent(id, '')
     revokePendingImages(pending)
-    setPendingImages([])
+    setPendingImagesForAgent(id, [])
     // 3～5 人（含当前窗口）→ 5s「生成群聊」岔路；队列活跃时不做群聊 offer
     const { memberIds, canOfferGroup } = buildGroupMemberSet(id, q)
     let queueActive = false
@@ -2696,7 +2752,7 @@ export default function ManagedAgentsPanel({
               )}
 
               {!workflowBusy && (
-              <div className="chatbox ma-chatbox" ref={boxRef} onScroll={onChatScroll} aria-busy={sess.loadingMore}>
+              <div className="chatbox ma-chatbox" ref={boxRef} onScroll={onChatScroll} onWheel={onChatWheel} aria-busy={sess.loadingMore}>
                 {chatLog.length === 0 && !loading && (
                   <p className="empty-chat">给同事下达任务后，需授权的命令会在此确认</p>
                 )}
@@ -3592,7 +3648,13 @@ const ChatTranscriptRows = memo(function ChatTranscriptRows({
   }, [chatLog, loading])
   return buildChatDisplayRows(chatLog, loading).map((row) => (
     row.kind === 'process' ? (
-      <ProcessFold key={`${selectedId}-${row.key}`} commands={row.cmds} />
+      <ProcessFold
+        key={`${selectedId}-${row.key}`}
+        commands={row.cmds}
+        summary={row.summary}
+        selectedId={selectedId}
+        authHeaders={authHeaders}
+      />
     ) : (
       <div
         key={`${selectedId}-${row.key}`}
@@ -3600,7 +3662,7 @@ const ChatTranscriptRows = memo(function ChatTranscriptRows({
           if (node) commandNodesRef.current.set(row.key, node)
           else commandNodesRef.current.delete(row.key)
         } : undefined}
-        className={`msg ${row.m.role} ${row.m.decision === 'deny' ? 'cmd-denied' : ''} ${row.m.role === 'assistant' ? 'ma-flat' : ''}`}
+        className={`msg ${row.m.role} ${row.m.decision === 'deny' ? 'cmd-denied' : ''} ${row.m.role === 'assistant' ? 'ma-flat' : ''} ${row.m.historyEntering ? 'ma-history-enter' : ''}`}
       >
         <div className="msg-label">
           <span>
@@ -3802,41 +3864,132 @@ function ThinkingFold({ text, live }) {
   )
 }
 
-/** 本轮执行过程折叠：回合结束后收起命令块，避免压住最终回复 */
-function ProcessFold({ commands }) {
+/** 历史执行过程默认只保留摘要；展开后按 50 条加载，折叠即卸载并释放。 */
+function ProcessFold({ commands, summary, selectedId, authHeaders }) {
   const { t } = useLocale()
-  const cmds = Array.isArray(commands) ? commands : []
-  if (!cmds.length) return null
+  const localCommands = Array.isArray(commands) ? commands : []
+  const remote = !!summary?.firstCommandId && !!summary?.lastCommandId
+  const [open, setOpen] = useState(false)
+  const [cmds, setCmds] = useState([])
+  const [loading, setLoading] = useState(false)
+  const [hasMore, setHasMore] = useState(false)
+  const [error, setError] = useState('')
+  const bodyRef = useRef(null)
+  const anchorRef = useRef(null)
+  const requestGenRef = useRef(0)
+  const loadingRef = useRef(false)
+  const count = Number(summary?.commandCount) || localCommands.length
+
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current
+    if (!anchor || anchor.el !== bodyRef.current) return
+    anchorRef.current = null
+    anchor.el.scrollTop = anchor.top + anchor.el.scrollHeight - anchor.height
+  }, [cmds])
+
+  async function loadCommands(beforeId = 0) {
+    if (!remote || loadingRef.current) return
+    loadingRef.current = true
+    const generation = ++requestGenRef.current
+    const el = bodyRef.current
+    if (beforeId && el) {
+      anchorRef.current = { el, height: el.scrollHeight, top: el.scrollTop }
+    }
+    setLoading(true)
+    setError('')
+    try {
+      const query = new URLSearchParams({
+        first_id: String(summary.firstCommandId),
+        last_id: String(summary.lastCommandId),
+        limit: String(PROCESS_PAGE_SIZE),
+      })
+      if (beforeId) query.set('before_id', String(beforeId))
+      const res = await fetch(`${API}/admin/agents/${selectedId}/process-commands?${query}`, {
+        headers: authHeaders(),
+      })
+      if (!res.ok) throw new Error(`加载执行过程失败 (${res.status})`)
+      const data = await res.json()
+      if (generation !== requestGenRef.current) return
+      const incoming = mapStoredMessages(data.items).map((m) => ({ ...m, processEntering: true }))
+      setCmds((prev) => {
+        if (!beforeId) return incoming
+        const ids = new Set(prev.map((m) => m.id))
+        return [...incoming.filter((m) => !ids.has(m.id)), ...prev]
+      })
+      setHasMore(!!data.has_more)
+    } catch (err) {
+      if (generation === requestGenRef.current) setError(String(err?.message || err))
+    } finally {
+      if (generation === requestGenRef.current) {
+        setLoading(false)
+        loadingRef.current = false
+      }
+    }
+  }
+
+  function onToggle(event) {
+    const nextOpen = event.currentTarget.open
+    setOpen(nextOpen)
+    if (!nextOpen) {
+      requestGenRef.current += 1
+      loadingRef.current = false
+      anchorRef.current = null
+      setCmds([])
+      setHasMore(false)
+      setLoading(false)
+      setError('')
+      return
+    }
+    if (remote) void loadCommands()
+    else setCmds(localCommands)
+  }
+
+  function onProcessScroll() {
+    const el = bodyRef.current
+    if (!el || !hasMore || loading || el.scrollTop > 24) return
+    const oldestID = cmds.find((m) => m.id)?.id
+    if (oldestID) void loadCommands(oldestID)
+  }
+
+  if (!count) return null
   return (
-    <details className="ma-think-fold ma-process-fold">
+    <details
+      className={`ma-think-fold ma-process-fold${summary?.historyEntering ? ' ma-history-enter' : ''}`}
+      onToggle={onToggle}
+    >
       <summary>
         <span className="ma-think-caret" aria-hidden="true">›</span>
         <span className="ma-think-title">{t('chat.process.done')}</span>
-        <span className="ma-think-chars">{t('chat.process.count', { n: cmds.length })}</span>
+        <span className="ma-think-chars">{t('chat.process.count', { n: count })}</span>
       </summary>
-      <div className="ma-process-body">
-        {cmds.map((m, idx) => (
-          <div key={messageKey(m, idx)} className={`msg command ${m.decision === 'deny' ? 'cmd-denied' : ''}`}>
-            <div className="msg-label">
-              <span>{m.decision === 'deny' ? t('chat.process.denied') : t('chat.process.ran')}</span>
-              {m.decidedBy ? <span className="cmd-by">{byLabel(m.decidedBy)}</span> : null}
-            </div>
-            <div className="ma-timeline-item ma-timeline-cmd">
-              <span className="ma-tl-mark" aria-hidden="true">·</span>
-              <div className="ma-tl-body">
-                <CmdBlock
-                  content={m.content}
-                  decision={m.decision}
-                  risk={m.risk}
-                  meaning={m.meaning}
-                  note={m.note}
-                  live={false}
-                />
+      {open && (
+        <div className="ma-process-body" ref={bodyRef} onScroll={onProcessScroll} aria-busy={loading}>
+          {loading && cmds.length === 0 ? <div className="ma-process-loading" aria-label="正在加载执行过程" /> : null}
+          {error ? <div className="ma-process-error">{error}</div> : null}
+          {cmds.map((m, idx) => (
+            <div key={messageKey(m, idx)} className={`msg command ${m.decision === 'deny' ? 'cmd-denied' : ''} ${m.processEntering ? 'ma-process-enter' : ''}`}>
+              <div className="msg-label">
+                <span>{m.decision === 'deny' ? t('chat.process.denied') : t('chat.process.ran')}</span>
+                {m.decidedBy ? <span className="cmd-by">{byLabel(m.decidedBy)}</span> : null}
+              </div>
+              <div className="ma-timeline-item ma-timeline-cmd">
+                <span className="ma-tl-mark" aria-hidden="true">·</span>
+                <div className="ma-tl-body">
+                  <CmdBlock
+                    content={m.content}
+                    decision={m.decision}
+                    risk={m.risk}
+                    meaning={m.meaning}
+                    note={m.note}
+                    live={false}
+                  />
+                </div>
               </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+          {loading && cmds.length > 0 ? <div className="ma-process-loading" aria-label="正在加载更早命令" /> : null}
+        </div>
+      )}
     </details>
   )
 }

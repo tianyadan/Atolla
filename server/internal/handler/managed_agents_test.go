@@ -172,3 +172,104 @@ func TestAdminAgentsUpdatePersistsJobRole(t *testing.T) {
 		t.Fatalf("updated agent=%+v err=%v", agent, err)
 	}
 }
+
+func TestAdminAgentsTimelineReturnsProcessSummaryWithoutCommandBodies(t *testing.T) {
+	router, st, token := newManagedAgentAPITest(t)
+	ctx := context.Background()
+	agentID, err := st.CreateManagedAgent(ctx, store.ManagedAgentInput{Name: "时间线员工", Engine: "codex"})
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	convID, err := st.CreateConversation(ctx, "127.0.0.1", "managed")
+	if err != nil {
+		t.Fatalf("create conversation: %v", err)
+	}
+	if err := st.SetManagedAgentConversation(ctx, agentID, convID); err != nil {
+		t.Fatalf("bind conversation: %v", err)
+	}
+	for _, msg := range []store.Message{
+		{Role: "user", Content: "执行任务", Status: "ok"},
+		{Role: "command", Content: `{"command":"secret-command"}`, Status: "ok"},
+		{Role: "assistant", Content: "完成", Status: "ok"},
+	} {
+		msg.ConversationID = convID
+		if _, err := st.InsertMessage(ctx, &msg); err != nil {
+			t.Fatalf("insert message: %v", err)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/agents/"+strconv.FormatInt(agentID, 10)+"/timeline?limit=20", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("timeline status=%d body=%s", w.Code, w.Body.String())
+	}
+	if bytes.Contains(w.Body.Bytes(), []byte("secret-command")) {
+		t.Fatalf("timeline leaked command body: %s", w.Body.String())
+	}
+	var body struct {
+		Items []store.TimelineItem `json:"items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode timeline: %v", err)
+	}
+	found := false
+	for _, item := range body.Items {
+		if item.Role == "process" && item.CommandCount == 1 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing process summary: %+v", body.Items)
+	}
+}
+
+func TestAdminAgentsProcessCommandsPaginatesWithinSummaryRange(t *testing.T) {
+	router, st, token := newManagedAgentAPITest(t)
+	ctx := context.Background()
+	agentID, err := st.CreateManagedAgent(ctx, store.ManagedAgentInput{Name: "命令员工", Engine: "codex"})
+	if err != nil {
+		t.Fatalf("create agent: %v", err)
+	}
+	convID, err := st.CreateConversation(ctx, "127.0.0.1", "managed")
+	if err != nil {
+		t.Fatalf("create conversation: %v", err)
+	}
+	if err := st.SetManagedAgentConversation(ctx, agentID, convID); err != nil {
+		t.Fatalf("bind conversation: %v", err)
+	}
+	var firstID, lastID int64
+	for i := 0; i < 3; i++ {
+		id, err := st.InsertMessage(ctx, &store.Message{
+			ConversationID: convID, Role: "command", Content: `{"command":"step"}`, Status: "ok",
+		})
+		if err != nil {
+			t.Fatalf("insert command: %v", err)
+		}
+		if i == 0 {
+			firstID = id
+		}
+		lastID = id
+	}
+
+	url := "/api/admin/agents/" + strconv.FormatInt(agentID, 10) + "/process-commands?first_id=" +
+		strconv.FormatInt(firstID, 10) + "&last_id=" + strconv.FormatInt(lastID, 10) + "&limit=2"
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, url, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("commands status=%d body=%s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Items   []store.Message `json:"items"`
+		HasMore bool            `json:"has_more"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode commands: %v", err)
+	}
+	if len(body.Items) != 2 || !body.HasMore {
+		t.Fatalf("items=%d hasMore=%v", len(body.Items), body.HasMore)
+	}
+}

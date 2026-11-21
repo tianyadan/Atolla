@@ -15,6 +15,11 @@ export function buildChatDisplayRows(chatLog, loading) {
   let i = 0
   while (i < list.length) {
     const m = list[i]
+    if (m?.role === 'process') {
+      rows.push({ kind: 'process', cmds: [], summary: m, key: `process-${messageKey(m, i)}` })
+      i += 1
+      continue
+    }
     if (m?.role === 'command' && (!loading || i < lastUser)) {
       const cmds = []
       let j = i
@@ -23,7 +28,7 @@ export function buildChatDisplayRows(chatLog, loading) {
         j += 1
       }
       // 只用首条命令的身份做 key，追加消息或加载更早记录不重建已手动展开的折叠块。
-      rows.push({ kind: 'process', cmds, key: `process-${messageKey(m, i)}` })
+      rows.push({ kind: 'process', cmds, summary: null, key: `process-${messageKey(m, i)}` })
       i = j
       continue
     }

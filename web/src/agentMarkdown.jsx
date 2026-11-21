@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { marked } from 'marked'
 import { hasTextSelection } from './selectionGuard.js'
+import { parseLocalFileHref } from './localFileLinks.js'
 
 const API = '/api'
 
@@ -35,6 +36,7 @@ export default function AgentMarkdown({ content, agentId, authHeaders, className
   const ref = useRef(null)
   const pendingHtml = useRef(html)
   const [renderHtml, setRenderHtml] = useState(html)
+  const [fileOpenError, setFileOpenError] = useState('')
 
   // 正文变化：有选区时先挂着，等选完再落
   useEffect(() => {
@@ -110,5 +112,34 @@ export default function AgentMarkdown({ content, agentId, authHeaders, className
 
   useLayoutEffect(() => applyImages(), [applyImages, renderHtml])
 
-  return <div ref={ref} className={className} />
+  async function onMarkdownClick(event) {
+    const anchor = event.target.closest?.('a')
+    if (!anchor || !ref.current?.contains(anchor)) return
+    const localFile = parseLocalFileHref(anchor.getAttribute('href'))
+    if (!localFile) return
+    event.preventDefault()
+    setFileOpenError('')
+    anchor.classList.add('is-opening-file')
+    try {
+      const headers = typeof authHeaders === 'function' ? authHeaders() : {}
+      const res = await fetch(`${API}/admin/file-openers/open`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(localFile),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || `打开文件失败 (${res.status})`)
+    } catch (err) {
+      setFileOpenError(String(err?.message || err))
+    } finally {
+      anchor.classList.remove('is-opening-file')
+    }
+  }
+
+  return (
+    <>
+      <div ref={ref} className={className} onClick={onMarkdownClick} />
+      {fileOpenError ? <div className="ma-file-open-error" role="alert">{fileOpenError}</div> : null}
+    </>
+  )
 }

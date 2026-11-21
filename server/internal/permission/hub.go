@@ -42,11 +42,12 @@ func (r *Request) Cmd() string {
 // Public 是对外可见的请求视图。
 type Public struct {
 	ID        string `json:"request_id"`
+	MessageID int64  `json:"message_id,omitempty"` // 已落库命令消息 ID，供时间线分页与去重
 	ToolName  string `json:"tool_name"`
 	Summary   string `json:"summary"`
 	Note      string `json:"note,omitempty"`
-	Meaning   string `json:"meaning,omitempty"` // AI 解释的命令含义(仅命令弹窗)
-	Risk      string `json:"risk,omitempty"`    // AI 风险评估 low/mid/high
+	Meaning   string `json:"meaning,omitempty"`    // AI 解释的命令含义(仅命令弹窗)
+	Risk      string `json:"risk,omitempty"`       // AI 风险评估 low/mid/high
 	Decision  string `json:"decision,omitempty"`   // allow|deny(命令轨迹)
 	DecidedBy string `json:"decided_by,omitempty"` // user|ai|system|...
 	ConvID    int64  `json:"conversation_id"`
@@ -431,7 +432,7 @@ func (r *Request) public() Public {
 }
 
 // BroadcastCommand 广播一条命令轨迹(允许或拒绝),用于对话流展示。
-func (h *Hub) BroadcastCommand(tool, summary, decision, by, risk, meaning string, convID int64) {
+func (h *Hub) BroadcastCommand(tool, summary, decision, by, risk, meaning string, convID, messageID int64) {
 	if summary == "" {
 		return
 	}
@@ -440,7 +441,7 @@ func (h *Hub) BroadcastCommand(tool, summary, decision, by, risk, meaning string
 	for ch := range h.subs {
 		select {
 		case ch <- Event{Kind: "command", Req: &Public{
-			ToolName: tool, Summary: summary, Decision: decision, DecidedBy: by,
+			MessageID: messageID, ToolName: tool, Summary: summary, Decision: decision, DecidedBy: by,
 			Risk: risk, Meaning: meaning, ConvID: convID,
 		}}:
 		default:

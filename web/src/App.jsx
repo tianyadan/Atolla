@@ -15,6 +15,7 @@ import RemoteRelayPanel from './RemoteRelayPanel.jsx'
 import NetworkPolicyPanel from './NetworkPolicyPanel.jsx'
 import NotifySettings from './NotifySettings.jsx'
 import LanguageSettings from './LanguageSettings.jsx'
+import FileOpenSettings from './FileOpenSettings.jsx'
 import EngineOnboarding from './EngineOnboarding.jsx'
 import EngineSettings from './EngineSettings.jsx'
 import DbSettings from './DbSettings.jsx'
@@ -456,6 +457,11 @@ export default function App() {
             >
                 <h2 className="settings-page-title">{t('settings.title')}</h2>
                 <LanguageSettings />
+                <FileOpenSettings
+                  authHeaders={authHeaders}
+                  onUnauthorized={() => clearAuth('登录已过期')}
+                  active={adminMenu === 'settings'}
+                />
                 <NotifySettings
                   authHeaders={authHeaders}
                   onUnauthorized={() => clearAuth('登录已过期')}

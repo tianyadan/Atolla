@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,8 +57,11 @@ type Service struct {
 	Gateway      *permission.Gateway
 	RemoteBridge *remotebridge.Bridge
 	// LanRelay is separate from the desktop admin listener and only serves paired LAN clients.
-	LanRelay   *lanrelay.Server
-	GitHubIdea *githubidea.Manager
+	LanRelay            *lanrelay.Server
+	GitHubIdea          *githubidea.Manager
+	fileOpenerGOOS      string
+	fileOpenerAvailable func(context.Context, string) bool
+	fileOpenerRun       func(context.Context, string, ...string) error
 	// DispatchClassifier 仅在规则无法归类时调用；不得直接选择执行者。
 	DispatchClassifier DispatchClassificationFallback
 	// remoteBridgeParent cancels when StopRemoteBridge/Shutdown runs.
@@ -117,6 +121,8 @@ func New(cfg config.Config, st *store.Store) *Service {
 		liveAssist:            &sync.Map{},
 		CodexContextCollector: agent.DefaultCodexSessionContextCollector(),
 		GitHubIdea:            githubidea.NewManager(cfg.WorkspaceRoot),
+		fileOpenerGOOS:        runtime.GOOS,
+		fileOpenerAvailable:   defaultFileOpenerAvailable,
 	}
 	svc.Gateway = permission.NewGateway(st, permission.NewJevosClient(cfg.JevosURL, cfg.JevosTimeoutSec))
 	svc.Agent.ConfigureWarmRuntime(time.Duration(cfg.SessionWarmTTLSeconds)*time.Second, cfg.SessionWarmMemoryMB)
@@ -460,10 +466,11 @@ func (s *Service) recordCommandEx(ctx context.Context, convID int64, tool, cmd, 
 	payload, _ := json.Marshal(map[string]string{
 		"command": cmd, "decision": decision, "by": by, "risk": risk, "meaning": meaning, "note": note, "tool": tool,
 	})
+	var messageID int64
 	if convID > 0 {
 		// 先落库已缓冲的思考/正文，再写命令，避免移动端时间线「命令在前、思考在后」
 		s.flushLiveAssistantBeforeCommand(ctx, convID)
-		_, _ = s.Store.InsertMessage(ctx, &store.Message{
+		messageID, _ = s.Store.InsertMessage(ctx, &store.Message{
 			ConversationID: convID,
 			Role:           "command",
 			Content:        string(payload),
@@ -473,7 +480,7 @@ func (s *Service) recordCommandEx(ctx context.Context, convID int64, tool, cmd, 
 	if tool == "Bash" && decision == "allow" {
 		s.Perms.AppendCommand(cmd)
 	}
-	s.Perms.BroadcastCommand(tool, cmd, decision, by, risk, meaning, convID)
+	s.Perms.BroadcastCommand(tool, cmd, decision, by, risk, meaning, convID, messageID)
 }
 
 // persistCommandMessage 兼容旧调用(已由 recordCommand 替代)。

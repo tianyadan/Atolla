@@ -60,3 +60,21 @@ test('only newly arriving live commands animate, including a batch of commands',
   assert.deepEqual(getEnteringLiveCommandKeys(current, next, false), [])
   assert.deepEqual(getEnteringLiveCommandKeys([], next, true), [])
 })
+
+test('服务端执行过程摘要直接形成按需加载折叠块', () => {
+  const summary = {
+    id: 11,
+    role: 'process',
+    commandCount: 86,
+    firstCommandId: 11,
+    lastCommandId: 96,
+  }
+  const rows = buildChatDisplayRows([
+    { id: 10, role: 'user', content: '长任务' },
+    summary,
+    { id: 97, role: 'assistant', content: '完成' },
+  ], false)
+  assert.equal(rows[1].kind, 'process')
+  assert.equal(rows[1].summary, summary)
+  assert.deepEqual(rows[1].cmds, [])
+})

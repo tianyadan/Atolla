@@ -111,6 +111,8 @@ func (h *Handler) Register(r *gin.Engine) {
 			adm.POST("/admin/agents/:id/receptionist", h.AdminAgentsSetReceptionist)
 			adm.DELETE("/admin/agents/:id/receptionist", h.AdminAgentsClearReceptionist)
 			adm.GET("/admin/agents/:id/messages", h.AdminAgentsMessages)
+			adm.GET("/admin/agents/:id/timeline", h.AdminAgentsTimeline)
+			adm.GET("/admin/agents/:id/process-commands", h.AdminAgentsProcessCommands)
 			adm.GET("/admin/agents/:id/file", h.AdminAgentsFile)
 			adm.GET("/admin/agents/:id/status", h.AdminAgentsStatus)
 			adm.GET("/admin/agents/:id/context", h.AdminAgentsContext)
@@ -157,6 +159,9 @@ func (h *Handler) Register(r *gin.Engine) {
 			adm.GET("/admin/runtime-settings", h.AdminRuntimeSettingsGet)
 			adm.PUT("/admin/runtime-settings", h.AdminRuntimeSettingsPut)
 			adm.POST("/admin/runtime-settings/restart", h.AdminRuntimeRestart)
+			adm.GET("/admin/file-openers", h.AdminFileOpenersGet)
+			adm.PUT("/admin/file-openers", h.AdminFileOpenersPut)
+			adm.POST("/admin/file-openers/open", h.AdminFileOpenersOpen)
 
 			adm.GET("/admin/db/status", h.AdminDBStatus)
 			adm.POST("/admin/db/switch", h.AdminDBSwitch)
@@ -392,7 +397,7 @@ func (h *Handler) Question(c *gin.Context) {
 					payload = map[string]interface{}{"type": typ, "request_id": ev.Req.ID, "tool_name": ev.Req.ToolName, "summary": ev.Req.Summary, "deadline": ev.Req.Deadline, "note": ev.Req.Note, "meaning": ev.Req.Meaning, "risk": ev.Req.Risk}
 				} else if ev.Kind == "command" && ev.Req != nil {
 					payload = map[string]interface{}{
-						"type": "command", "tool_name": ev.Req.ToolName, "summary": ev.Req.Summary,
+						"type": "command", "message_id": ev.Req.MessageID, "tool_name": ev.Req.ToolName, "summary": ev.Req.Summary,
 						"decision": ev.Req.Decision, "decided_by": ev.Req.DecidedBy,
 						"risk": ev.Req.Risk, "meaning": ev.Req.Meaning,
 					}
