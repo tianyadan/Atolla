@@ -35,6 +35,8 @@ import {
   revokePendingImages,
 } from './chatImages.js'
 import { ChatAttachPreview, ChatLightbox, ChatMessageImages } from './ChatImageUI.jsx'
+import ImageAnnotationEditor from './ImageAnnotationEditor.jsx'
+import { canEditPendingImage, replacePendingAnnotation } from './imageAnnotation.js'
 import { MobileViewerIcon } from './MobileViewerIcon.jsx'
 import GroupChatOfferSheet, { buildGroupMemberSet } from './GroupChatOfferSheet.jsx'
 import { ModernIcon } from './modernWorkspaceIcons.jsx'
@@ -433,6 +435,8 @@ export default function ManagedAgentsPanel({
     setComposerImageDrafts((drafts) => writeComposerImages(drafts, agentId, nextValue))
   }
   const [lightboxSrc, setLightboxSrc] = useState('')
+  const [lightboxPendingId, setLightboxPendingId] = useState('')
+  const [annotationTargetId, setAnnotationTargetId] = useState('')
   const [attachBusy, setAttachBusy] = useState(false)
   const composerRef = useRef(null)
   const composerDropRef = useRef(null)
@@ -2249,6 +2253,29 @@ export default function ManagedAgentsPanel({
     })
   }
 
+  function openPendingImage(src, localId) {
+    setLightboxSrc(src)
+    setLightboxPendingId(localId)
+  }
+
+  function closeLightbox() {
+    setLightboxSrc('')
+    setLightboxPendingId('')
+  }
+
+  function saveAnnotatedImage({ file, previewUrl }) {
+    const agentId = selectedId
+    const result = replacePendingAnnotation(pendingImages, annotationTargetId, file, previewUrl)
+    if (!result.replaced) {
+      URL.revokeObjectURL(previewUrl)
+      throw new Error('待发送图片已发生变化，请重新打开编辑器')
+    }
+    setPendingImagesForAgent(agentId, result.next)
+    if (result.previousPreviewUrl) URL.revokeObjectURL(result.previousPreviewUrl)
+    setAnnotationTargetId('')
+    closeLightbox()
+  }
+
   /** ChatGPT 式：默认一行，内容增多时向上增高（受 max-height 限制） */
   function autosizeComposer() {
     const el = composerRef.current
@@ -2763,7 +2790,7 @@ export default function ManagedAgentsPanel({
                   selected={selected}
                   selectedId={selectedId}
                   authHeaders={authHeaders}
-                  onOpenImage={setLightboxSrc}
+                  onOpenImage={(src) => { setLightboxPendingId(''); setLightboxSrc(src) }}
                 />
                 {permQueue[0] && (
                   <PermCard
@@ -2912,7 +2939,7 @@ export default function ManagedAgentsPanel({
                     <ChatAttachPreview
                       items={pendingImages}
                       onRemove={removePendingImage}
-                      onOpen={setLightboxSrc}
+                      onOpen={openPendingImage}
                     />
                     <textarea
                       ref={composerRef}
@@ -3356,7 +3383,26 @@ export default function ManagedAgentsPanel({
         }}
       />
 
-      <ChatLightbox src={lightboxSrc} onClose={() => setLightboxSrc('')} />
+      <ChatLightbox
+        src={lightboxSrc}
+        onClose={closeLightbox}
+        onEdit={lightboxPendingId ? () => { setAnnotationTargetId(lightboxPendingId); closeLightbox() } : null}
+        editDisabled={lightboxPendingId ? !canEditPendingImage(pendingImages.find((item) => item.localId === lightboxPendingId)).ok || attachBusy : false}
+        editTitle={lightboxPendingId ? canEditPendingImage(pendingImages.find((item) => item.localId === lightboxPendingId)).reason : ''}
+      />
+      {annotationTargetId && (() => {
+        const item = pendingImages.find((pending) => pending.localId === annotationTargetId)
+        if (!item) return null
+        return (
+          <ImageAnnotationEditor
+            sourceFile={item.file}
+            sourceUrl={item.previewUrl}
+            onCancel={() => setAnnotationTargetId('')}
+            onSave={saveAnnotatedImage}
+            onError={(message) => patchAgentSession(selectedId, { error: message })}
+          />
+        )
+      })()}
     </section>
   )
 }

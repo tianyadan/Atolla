@@ -21,7 +21,7 @@ export function ChatAttachPreview({ items, onRemove, onOpen }) {
               aria-label="查看大图"
               disabled={!src}
               onClick={() => {
-                if (src) onOpen?.(src)
+                if (src) onOpen?.(src, it.localId)
               }}
             >
               <img src={src} alt="" draggable={false} />
@@ -73,7 +73,7 @@ export function ChatMessageImages({ attachments, onOpen }) {
 /**
  * 全屏 Lightbox 放大查看。
  */
-export function ChatLightbox({ src, onClose }) {
+export function ChatLightbox({ src, onClose, onEdit, editDisabled = false, editTitle = '' }) {
   useEffect(() => {
     if (!src) return undefined
     const onKey = (e) => {
@@ -95,6 +95,20 @@ export function ChatLightbox({ src, onClose }) {
       <button type="button" className="chat-lightbox-close" aria-label="关闭" onClick={() => onClose?.()}>
         ×
       </button>
+      {onEdit && (
+        <button
+          type="button"
+          className="chat-lightbox-edit"
+          disabled={editDisabled}
+          title={editTitle || '编辑图片'}
+          onClick={(event) => { event.stopPropagation(); onEdit() }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L8 18l-4 1 1-4z" />
+          </svg>
+          编辑图片
+        </button>
+      )}
       <img
         src={src}
         alt=""

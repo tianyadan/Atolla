@@ -4,9 +4,32 @@ import assert from 'node:assert/strict'
 import {
   HistoryStack,
   annotationFileName,
+  beginAnnotationSave,
+  canEditPendingImage,
   fitAnnotationSize,
   replacePendingAnnotation,
 } from './imageAnnotation.js'
+
+test('canEditPendingImage rejects gif and active upload states', () => {
+  assert.deepEqual(canEditPendingImage({ file: { type: 'image/gif', name: 'demo.gif' } }), {
+    ok: false,
+    reason: '暂不支持编辑 GIF',
+  })
+  assert.deepEqual(canEditPendingImage({ file: { type: 'image/png', name: 'demo.png' }, uploading: true }), {
+    ok: false,
+    reason: '图片正在上传',
+  })
+  assert.deepEqual(canEditPendingImage({ file: { type: 'image/png', name: 'demo.png' }, uploaded: { id: 'remote' } }), {
+    ok: false,
+    reason: '图片已上传',
+  })
+  assert.deepEqual(canEditPendingImage({ file: { type: 'image/png', name: 'demo.png' } }), { ok: true, reason: '' })
+})
+
+test('beginAnnotationSave permits only the first concurrent save', () => {
+  assert.deepEqual(beginAnnotationSave({ saving: false }), { started: true, state: { saving: true } })
+  assert.deepEqual(beginAnnotationSave({ saving: true }), { started: false, state: { saving: true } })
+})
 
 test('fitAnnotationSize limits the longest edge without upscaling', () => {
   assert.deepEqual(fitAnnotationSize(3200, 1800, 1600), { width: 1600, height: 900 })
@@ -48,10 +71,14 @@ test('HistoryStack caps snapshots and truncates redo after a new change', () => 
   for (let i = 0; i < 52; i += 1) history.push(`s${i}`)
   assert.equal(history.size, 50)
   assert.equal(history.current(), 's51')
+  assert.equal(history.canUndo, true)
+  assert.equal(history.canRedo, false)
   assert.equal(history.undo(), 's50')
   assert.equal(history.undo(), 's49')
   assert.equal(history.redo(), 's50')
+  assert.equal(history.canRedo, true)
   history.push('branch')
   assert.equal(history.current(), 'branch')
   assert.equal(history.redo(), null)
+  assert.equal(history.canRedo, false)
 })
