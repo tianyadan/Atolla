@@ -23,6 +23,16 @@ export function annotationFileName(name: string): string {
   return `${base}-annotated.jpg`
 }
 
+export function canEditPendingImage(item: PendingImage | undefined): { ok: boolean; reason: string } {
+  const mime = String(item?.file?.type || '').toLowerCase()
+  const name = String(item?.file?.name || '').toLowerCase()
+  if (mime === 'image/gif' || name.endsWith('.gif')) return { ok: false, reason: '暂不支持编辑 GIF' }
+  if (item?.uploading) return { ok: false, reason: '图片正在上传' }
+  if (item?.uploaded?.id || item?.uploaded?.url) return { ok: false, reason: '图片已上传' }
+  if (!item?.file) return { ok: false, reason: '图片不可编辑' }
+  return { ok: true, reason: '' }
+}
+
 export function replacePendingAnnotation(
   items: PendingImage[],
   localId: string,
@@ -59,6 +69,14 @@ export class HistoryStack<T> {
 
   get size(): number {
     return this.snapshots.length
+  }
+
+  get canUndo(): boolean {
+    return this.index > 0
+  }
+
+  get canRedo(): boolean {
+    return this.index >= 0 && this.index < this.snapshots.length - 1
   }
 
   current(): T | null {

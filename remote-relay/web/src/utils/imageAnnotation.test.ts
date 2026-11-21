@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   HistoryStack,
   annotationFileName,
+  canEditPendingImage,
   fitAnnotationSize,
   replacePendingAnnotation,
 } from './imageAnnotation'
@@ -20,6 +21,12 @@ function pending(localId: string, previewUrl: string): PendingImage {
 }
 
 describe('mobile image annotation helpers', () => {
+  it('rejects gif and active uploads before opening the editor', () => {
+    expect(canEditPendingImage({ ...pending('gif', 'blob:gif'), file: { name: 'demo.gif', type: 'image/gif' } as File })).toEqual({ ok: false, reason: '暂不支持编辑 GIF' })
+    expect(canEditPendingImage({ ...pending('busy', 'blob:busy'), uploading: true })).toEqual({ ok: false, reason: '图片正在上传' })
+    expect(canEditPendingImage(pending('ready', 'blob:ready'))).toEqual({ ok: true, reason: '' })
+  })
+
   it('limits the longest edge without upscaling', () => {
     expect(fitAnnotationSize(3200, 1800, 1600)).toEqual({ width: 1600, height: 900 })
     expect(fitAnnotationSize(800, 600, 1600)).toEqual({ width: 800, height: 600 })

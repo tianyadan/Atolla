@@ -33,6 +33,7 @@ import {
 import { TaskQueueChoiceSheet } from '../components/TaskQueueChoiceSheet'
 import { TaskQueueListSheet } from '../components/TaskQueueListSheet'
 import { TaskPlanSheet } from '../components/TaskPlanSheet'
+import { ImageAnnotationEditor } from '../components/ImageAnnotationEditor'
 import { useLocale } from '../i18n/useLocale'
 import { AgentSettingsSheet } from '../components/AgentSettingsSheet'
 import { CmdBlock } from '../components/CmdBlock'
@@ -83,6 +84,7 @@ import {
   agentTaskPlanEnabled,
 } from '../utils/agentStatus'
 import { resolveProgressTaskTitle } from '../utils/taskTitle'
+import { canEditPendingImage, replacePendingAnnotation } from '../utils/imageAnnotation'
 import { clampComposerHeight, COMPOSER_MAX_HEIGHT, COMPOSER_MIN_HEIGHT } from '../utils/composerLayout'
 import { newMessageArrivalIds } from '../utils/messageArrival'
 import { buildMobileChatRows } from '../utils/mobileChatRows'
@@ -287,11 +289,37 @@ export function ChatHistoryPage() {
 
   const [lightboxSrc, setLightboxSrc] = useState('')
   const [lightboxImages, setLightboxImages] = useState<string[]>([])
+  const [lightboxPendingId, setLightboxPendingId] = useState('')
+  const [annotationTargetId, setAnnotationTargetId] = useState('')
   const lightboxTouchStartRef = useRef<number | null>(null)
 
   function openImageGallery(sources: string[], index: number) {
+    setLightboxPendingId('')
     setLightboxImages(sources)
     setLightboxSrc(sources[index] || '')
+  }
+
+  function openPendingImage(item: PendingImage) {
+    setLightboxImages([])
+    setLightboxPendingId(item.localId)
+    setLightboxSrc(item.previewUrl)
+  }
+
+  function closeLightbox() {
+    setLightboxPendingId('')
+    setLightboxSrc('')
+  }
+
+  function saveAnnotatedImage(result: { file: File; previewUrl: string }) {
+    const replacement = replacePendingAnnotation(pendingImages, annotationTargetId, result.file, result.previewUrl)
+    if (!replacement.replaced) {
+      URL.revokeObjectURL(result.previewUrl)
+      throw new Error('待发送图片已发生变化，请重新打开编辑器')
+    }
+    setPendingImages(replacement.next)
+    if (replacement.previousPreviewUrl) URL.revokeObjectURL(replacement.previousPreviewUrl)
+    setAnnotationTargetId('')
+    closeLightbox()
   }
 
   function moveLightbox(direction: number) {
@@ -1418,7 +1446,7 @@ export function ChatHistoryPage() {
             <div className="chat-attach-preview" aria-label="待发送图片">
               {pendingImages.map((it) => (
                 <div key={it.localId} className={`chat-attach-thumb${it.uploading ? ' uploading' : ''}${it.error ? ' err' : ''}`}>
-                  <button type="button" className="chat-attach-thumb-open" aria-label="放大查看图片" onClick={() => setLightboxSrc(it.previewUrl)}>
+                  <button type="button" className="chat-attach-thumb-open" aria-label="放大查看图片" onClick={() => openPendingImage(it)}>
                     <img src={it.previewUrl} alt="" />
                   </button>
                   {it.uploading ? <span className="chat-attach-spin" aria-hidden /> : null}
@@ -1702,7 +1730,7 @@ export function ChatHistoryPage() {
           role="dialog"
           aria-modal="true"
           aria-label="图片预览"
-          onClick={() => setLightboxSrc('')}
+          onClick={closeLightbox}
           onTouchStart={(event) => { lightboxTouchStartRef.current = event.touches[0]?.clientX ?? null }}
           onTouchEnd={(event) => {
             const start = lightboxTouchStartRef.current
@@ -1718,11 +1746,32 @@ export function ChatHistoryPage() {
             aria-label="关闭"
             onClick={(e) => {
               e.stopPropagation()
-              setLightboxSrc('')
+              closeLightbox()
             }}
           >
             ×
           </button>
+          {lightboxPendingId ? (() => {
+            const item = pendingImages.find((pending) => pending.localId === lightboxPendingId)
+            const eligibility = canEditPendingImage(item)
+            return (
+              <button
+                type="button"
+                className="chat-lightbox-edit"
+                disabled={!eligibility.ok || sending}
+                title={eligibility.reason || '编辑图片'}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  if (!eligibility.ok) return
+                  setAnnotationTargetId(lightboxPendingId)
+                  closeLightbox()
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L8 18l-4 1 1-4z" /></svg>
+                编辑图片
+              </button>
+            )
+          })() : null}
           <img src={lightboxSrc} alt="放大图片" onClick={(event) => event.stopPropagation()} />
           {lightboxImages.length > 1 ? (
             <div className="chat-lightbox-controls" onClick={(event) => event.stopPropagation()}>
@@ -1733,6 +1782,12 @@ export function ChatHistoryPage() {
           ) : null}
         </div>
       ) : null}
+
+      {annotationTargetId ? (() => {
+        const item = pendingImages.find((pending) => pending.localId === annotationTargetId)
+        if (!item) return null
+        return <ImageAnnotationEditor sourceFile={item.file} sourceUrl={item.previewUrl} onCancel={() => setAnnotationTargetId('')} onSave={saveAnnotatedImage} onError={setError} />
+      })() : null}
 
       <TaskPlanSheet
         open={taskPlanSheetOpen}
