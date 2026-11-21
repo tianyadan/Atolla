@@ -137,10 +137,26 @@ export async function resolveChatImageDisplayURL(instanceId: string, rawURL: str
     try {
       return await createLanImageURL(connection, url)
     } catch {
-      // An old/non-chat relative URL should retain the established cloud path.
+      // 直连签名失败时，自动模式还可走已解锁的云中继。
     }
   }
+  const name = chatImageNameFromURL(url)
+  if (name) return fetchCloudChatImageDisplayURL(instanceId, name)
   return resolveApiUrl(url)
 }
 import { resolveApiUrl } from './apiBase'
 import { createLanImageURL, getLanConnection, getLanRouteState } from './lanConnection'
+import { fetchCloudChatImage } from '../api'
+
+function chatImageNameFromURL(url: string): string | null {
+  const match = /^\/api\/chat-images\/([a-zA-Z0-9_-]+\.(?:jpe?g|png|webp))(?:[?#].*)?$/i.exec(url)
+  return match?.[1] ?? null
+}
+
+/** img 元素无法读取局域网失败原因；自动模式下可切到已解锁的云端图片通道。 */
+export async function fetchCloudChatImageDisplayURL(instanceId: string, name: string): Promise<string> {
+  if (!/^[a-zA-Z0-9_-]+\.(?:jpe?g|png|webp)$/i.test(name)) throw new Error('图片名称无效')
+  const { data_base64, mime } = await fetchCloudChatImage(instanceId, name)
+  if (!data_base64 || !/^image\/(?:jpeg|png|webp)$/i.test(mime)) throw new Error('图片数据无效')
+  return `data:${mime};base64,${data_base64}`
+}

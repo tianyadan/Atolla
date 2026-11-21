@@ -1322,12 +1322,8 @@ html.theme-light .mobile-nav-drawer-brand-logo.is-dark {
   text-align: center;
 }
 
-.resume-home-logo {
-  width: 4rem;
-  height: 4rem;
-  object-fit: contain;
+.resume-home-jelly {
   margin-bottom: 1rem;
-  border-radius: 15px;
 }
 
 .resume-home-card h1 {
@@ -1351,6 +1347,30 @@ html.theme-light .mobile-nav-drawer-brand-logo.is-dark {
   display: flex;
   justify-content: center;
   gap: 0.65rem;
+}
+
+/* 恢复页双按钮各占合理宽度，避免通用主按钮的 100% 宽度挤压次按钮。 */
+.resume-home-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  white-space: nowrap;
+}
+
+.resume-home-actions .btn.primary {
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto;
+}
+
+.resume-home-actions .btn.outline {
+  flex: 0 0 auto;
+  padding-inline: 1rem;
+}
+
+.resume-home-actions .btn:only-child {
+  flex: 1 1 100%;
 }
 
 .resume-agent-list {
@@ -2154,6 +2174,77 @@ html.native-app .login-home {
   flex-shrink: 0;
 }
 
+/* 命令按执行过程收拢；内容保持挂载，展开审计时不丢失单条命令状态。 */
+.chat-command-process {
+  flex: none;
+  width: 100%;
+}
+
+.chat-command-process-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 92%;
+  min-height: 30px;
+  padding: 0.25rem 0.55rem;
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chat-command-process-toggle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.chat-command-process-chevron {
+  display: inline-block;
+  color: var(--muted);
+  font-size: 0.7rem;
+  transition: transform 260ms ease;
+}
+
+.chat-command-process.is-open .chat-command-process-chevron {
+  transform: rotate(90deg);
+}
+
+.chat-command-process-live {
+  margin-left: 0.2rem;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.chat-command-process-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 260ms ease, opacity 200ms ease;
+}
+
+.chat-command-process.is-open .chat-command-process-grid {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.chat-command-process-content {
+  min-height: 0;
+  overflow: hidden;
+  padding-top: 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-command-process-grid, .chat-command-process-chevron { transition: none; }
+}
+
 .chat-bubble {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -2161,6 +2252,21 @@ html.native-app .login-home {
   padding: 0.55rem 0.75rem;
   max-width: min(92%, 420px);
   width: fit-content;
+}
+
+/* 新消息从输入区轻推上来；仅合成 opacity/transform，不触发布局重排。 */
+.chat-bubble.bubble-arriving {
+  transform-origin: bottom center;
+  animation: chat-bubble-arrive 340ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+@keyframes chat-bubble-arrive {
+  from { opacity: 0; transform: translate3d(0, 18px, 0) scale(0.94); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-bubble.bubble-arriving { animation: none; }
 }
 
 .chat-bubble header {
@@ -5408,22 +5514,48 @@ html.force-light .instances-dark {
   font-size: 0.85rem;
 }
 
-.chat-msg-images {
+.chat-message-group {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 0.4rem;
-  margin-top: 0.45rem;
+  width: 100%;
+  min-width: 0;
 }
 
+.chat-message-group.is-user { align-items: flex-end; }
+
+/* 文字独立成气泡，图片是旁边可翻阅的一叠；不把大图塞进文本框。 */
+.chat-msg-gallery {
+  width: min(16rem, 76vw);
+  min-height: 2.5rem;
+  overflow: hidden;
+  color: var(--muted);
+}
+
+.chat-image-rail {
+  display: flex;
+  gap: 0.45rem;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding: 0.2rem 0.75rem 0.4rem 0.15rem;
+}
+
+.chat-image-rail::-webkit-scrollbar { display: none; }
+
 .chat-msg-img {
+  flex: 0 0 86%;
+  scroll-snap-align: start;
   border: 0;
   padding: 0;
-  background: transparent;
-  border-radius: 8px;
+  background: var(--surface-2);
+  border-radius: 12px;
   overflow: hidden;
-  width: 5.5rem;
-  height: 5.5rem;
+  height: 11rem;
   cursor: zoom-in;
+  box-shadow: 3px 3px 0 color-mix(in srgb, var(--text) 9%, transparent);
 }
 
 .chat-msg-img img {
@@ -5431,6 +5563,25 @@ html.force-light .instances-dark {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+.chat-msg-img--retry {
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.chat-msg-img:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+.chat-image-count, .chat-image-loading {
+  display: block;
+  font-size: 0.72rem;
+  padding: 0.1rem 0.2rem;
+  color: var(--muted);
 }
 
 .chat-lightbox {
@@ -5475,6 +5626,28 @@ html.force-light .instances-dark {
   line-height: 1;
   cursor: pointer;
 }
+
+.chat-lightbox-controls {
+  position: absolute;
+  bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  color: #fff;
+  font-size: 0.85rem;
+}
+
+.chat-lightbox-controls button {
+  border: 0;
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+  border-radius: 50%;
+  width: 2.4rem;
+  height: 2.4rem;
+  font-size: 1.5rem;
+}
+
+.chat-lightbox-controls button:disabled { opacity: 0.3; }
 
 /* —— 像素水母头像（与 PC 一致） —— */
 .jelly-avatar {

@@ -237,7 +237,13 @@ export function HomeRestorePage() {
   return (
     <div className="page page-fill resume-home">
       <main className="resume-home-card">
-        <img src="/app-icon-1024.png" className="resume-home-logo" alt="Atolla" />
+        <JellyAvatar
+          className="resume-home-jelly"
+          color="blue"
+          size={80}
+          state="ponder"
+          aria-label="正在思考的像素水母"
+        />
         <h1>{view === 'loading' ? '回到工作现场' : 'Atolla'}</h1>
         <p>{message}</p>
 

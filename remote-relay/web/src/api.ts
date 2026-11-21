@@ -859,6 +859,14 @@ export async function uploadChatImage(
   )
 }
 
+/** 云端图片必须经已登录、已解锁的实例 RPC 读取，不能把 Mac 本地路径当中继静态文件。 */
+export async function fetchCloudChatImage(instanceId: string, name: string): Promise<{ data_base64: string; mime: string }> {
+  return requestCloud(
+    `/api/instances/${encodeURIComponent(instanceId)}/chat-images/${encodeURIComponent(name)}`,
+    {},
+  )
+}
+
 /** Enqueue agent.stop */
 export async function stopAgent(instanceId: string, agentId: string): Promise<void> {
   await request<{ command: unknown }>(

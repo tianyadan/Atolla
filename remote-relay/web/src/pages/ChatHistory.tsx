@@ -36,6 +36,7 @@ import { TaskPlanSheet } from '../components/TaskPlanSheet'
 import { useLocale } from '../i18n/useLocale'
 import { AgentSettingsSheet } from '../components/AgentSettingsSheet'
 import { CmdBlock } from '../components/CmdBlock'
+import { CommandProcess } from '../components/CommandProcess'
 import { ContextRing } from '../components/ContextRing'
 import { MarkdownBody } from '../components/MarkdownBody'
 import { Modal } from '../components/Modal'
@@ -51,9 +52,11 @@ import {
   attachmentsFromPayload,
   blobToBase64,
   compressImageFile,
+  fetchCloudChatImageDisplayURL,
   MAX_CHAT_IMAGES,
   revokePendingImages,
   resolveChatImageDisplayURL,
+  type ChatAttachment,
   type PendingImage,
 } from '../utils/chatImages'
 import { ChatThinkingTip } from '../components/ChatThinkingTip'
@@ -81,6 +84,9 @@ import {
 } from '../utils/agentStatus'
 import { resolveProgressTaskTitle } from '../utils/taskTitle'
 import { clampComposerHeight, COMPOSER_MAX_HEIGHT, COMPOSER_MIN_HEIGHT } from '../utils/composerLayout'
+import { newMessageArrivalIds } from '../utils/messageArrival'
+import { buildMobileChatRows } from '../utils/mobileChatRows'
+import { loadOpeningChatPage } from '../utils/openingChatPage'
 
 
 /** Seconds left until permission deadline */
@@ -99,6 +105,8 @@ const VIEWER_HEARTBEAT_MS = 25_000
 const PAGE_SIZE = 20
 /** Ask Mac to sync a bit more into mirror than UI shows */
 const SYNC_LIMIT = 40
+/** 只在打开会话时补齐镜像，命令密集时也能取到双方历史消息。 */
+const OPENING_SYNC_LIMIT = 200
 
 type LocalBubble = PublicMirrorMessage & {
   pending?: boolean
@@ -108,32 +116,82 @@ type LocalBubble = PublicMirrorMessage & {
 }
 
 /** Resolves a Mac-owned relative attachment URL before an iOS WebView renders it. */
-function ChatAttachmentImage({
+function ChatImageGallery({
   instanceId,
-  url,
-  name,
+  images,
   onOpen,
 }: {
   instanceId: string
-  url: string
-  name: string
-  onOpen: (source: string) => void
+  images: ChatAttachment[]
+  onOpen: (sources: string[], index: number) => void
 }) {
-  const [source, setSource] = useState('')
+  const [sources, setSources] = useState<string[]>([])
+  const [retry, setRetry] = useState(0)
+  const [active, setActive] = useState(0)
+  const railRef = useRef<HTMLDivElement>(null)
+  const activeRef = useRef(0)
+  const fallbackTriedRef = useRef(new Set<number>())
+  const imageKey = JSON.stringify(images.map((image) => image.url))
 
   useEffect(() => {
     let cancelled = false
-    void resolveChatImageDisplayURL(instanceId, url).then((next) => {
-      if (!cancelled) setSource(next)
-    })
+    const urls = JSON.parse(imageKey) as string[]
+    // 一张图片失败不应遮住同一条消息中其余已加载的图片。
+    void Promise.all(urls.map((url) => resolveChatImageDisplayURL(instanceId, url).catch(() => '')))
+      .then((next) => { if (!cancelled) setSources(next) })
     return () => { cancelled = true }
-  }, [instanceId, url])
+  }, [instanceId, imageKey, retry])
 
-  if (!source) return null
   return (
-    <button type="button" className="chat-msg-img" onClick={() => onOpen(source)}>
-      <img src={source} alt={name} loading="lazy" />
-    </button>
+    <div className="chat-msg-gallery" aria-label={`${images.length} 张聊天图片`}>
+      {sources.length !== images.length ? (
+        <span className="chat-image-loading">图片加载中…</span>
+      ) : (
+        <>
+          <div
+            className="chat-image-rail"
+            ref={railRef}
+            onScroll={(event) => {
+              const el = event.currentTarget
+              // 用卡片的实际位置计算页码，避免不同屏宽和间距下反馈错位。
+              const cards = Array.from(el.children) as HTMLElement[]
+              const firstOffset = cards[0]?.offsetLeft ?? 0
+              const next = cards.reduce((nearest, card, index) =>
+                Math.abs(card.offsetLeft - firstOffset - el.scrollLeft) < Math.abs(cards[nearest].offsetLeft - firstOffset - el.scrollLeft) ? index : nearest, 0)
+              if (next !== activeRef.current) {
+                activeRef.current = next
+                setActive(next)
+                tapHaptic()
+              }
+            }}
+          >
+            {sources.map((source, index) => source ? (
+              <button key={images[index].id || index} type="button" className="chat-msg-img" onClick={() => {
+                const available = sources.filter(Boolean)
+                onOpen(available, sources.slice(0, index + 1).filter(Boolean).length - 1)
+              }} aria-label={`放大查看第 ${index + 1} 张图片`}>
+                <img src={source} alt={images[index].name || `图片 ${index + 1}`} loading="lazy" onError={() => {
+                  const id = images[index].id
+                  if (fallbackTriedRef.current.has(index) || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+                    setSources((prev) => prev.map((old, i) => i === index ? '' : old))
+                    return
+                  }
+                  fallbackTriedRef.current.add(index)
+                  void fetchCloudChatImageDisplayURL(instanceId, `${id}.jpg`)
+                    .then((next) => setSources((prev) => prev.map((old, i) => i === index ? next : old)))
+                    .catch(() => setSources((prev) => prev.map((old, i) => i === index ? '' : old)))
+                }} />
+              </button>
+            ) : (
+              <button key={images[index].id || index} type="button" className="chat-msg-img chat-msg-img--retry" onClick={() => { fallbackTriedRef.current.delete(index); setSources([]); setRetry((n) => n + 1) }}>
+                第 {index + 1} 张加载失败 · 点击重试
+              </button>
+            ))}
+          </div>
+          {sources.length > 1 ? <span className="chat-image-count">{active + 1} / {sources.length} · 左右滑动</span> : null}
+        </>
+      )}
+    </div>
   )
 }
 
@@ -228,6 +286,21 @@ export function ChatHistoryPage() {
   const [busyStartedAt, setBusyStartedAt] = useState(0)
 
   const [lightboxSrc, setLightboxSrc] = useState('')
+  const [lightboxImages, setLightboxImages] = useState<string[]>([])
+  const lightboxTouchStartRef = useRef<number | null>(null)
+
+  function openImageGallery(sources: string[], index: number) {
+    setLightboxImages(sources)
+    setLightboxSrc(sources[index] || '')
+  }
+
+  function moveLightbox(direction: number) {
+    const index = lightboxImages.indexOf(lightboxSrc)
+    const next = index + direction
+    if (next < 0 || next >= lightboxImages.length) return
+    setLightboxSrc(lightboxImages[next])
+    tapHaptic()
+  }
   /** Album / screenshot picker (no capture) */
   const albumInputRef = useRef<HTMLInputElement | null>(null)
   const threadRef = useRef<HTMLDivElement | null>(null)
@@ -236,8 +309,12 @@ export function ChatHistoryPage() {
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null)
   const stickToBottomRef = useRef(true)
   const loadingOlderRef = useRef(false)
+  const refreshingAgentRef = useRef('')
+  const openingRetriesRef = useRef(0)
+  const openingSatisfiedRef = useRef(false)
   /** Only seed hasMoreOlder from the first newest-page fetch */
   const olderSeededRef = useRef(false)
+  const arrivingIdsRef = useRef<Map<string, number>>(new Map())
   const followUpTimersRef = useRef<number[]>([])
   /** 本机已点裁决的 request_id，短时忽略镜像回灌，避免弹窗反复出现 */
   const decidedIdsRef = useRef<Set<string>>(new Set())
@@ -418,14 +495,29 @@ export function ChatHistoryPage() {
   const refresh = useCallback(async () => {
     if (!instanceId || !agentId) return
     const forAgent = agentId
+    if (refreshingAgentRef.current === forAgent) return
+    refreshingAgentRef.current = forAgent
     try {
-      const [agents, page, taskList] = await Promise.all([
+      const [agents, newestPage, taskList] = await Promise.all([
         fetchAgents(instanceId),
         fetchMessages(instanceId, forAgent, { limit: PAGE_SIZE }),
         fetchTasks(instanceId, forAgent),
       ])
       // 切换数字人后丢弃过期响应，避免 A 的镜像消息合并进 B 的窗口
       if (routeAgentRef.current !== forAgent) return
+      const initialized = olderSeededRef.current
+      // 同步命令是异步入队；前几轮轮询继续尝试补齐首屏，避免镜像尚未回写时锁定在一条消息。
+      const fillOpening = !initialized || (!openingSatisfiedRef.current && openingRetriesRef.current < 3)
+      const page = !fillOpening ? newestPage : await loadOpeningChatPage(
+        (beforeId) => fetchMessages(instanceId, forAgent, { limit: PAGE_SIZE, before_id: beforeId }),
+        newestPage,
+      )
+      if (routeAgentRef.current !== forAgent) return
+      if (fillOpening) {
+        openingRetriesRef.current += 1
+        openingSatisfiedRef.current = page.messages.filter((m) => m.role === 'user').length >= 5
+          && page.messages.filter((m) => m.role === 'assistant').length >= 5
+      }
       const found = agents.find((a) => a.agent_id === forAgent) ?? null
       setAgent(() => {
         if (!found) return found
@@ -436,11 +528,19 @@ export function ChatHistoryPage() {
         return found
       })
       setTasks(taskList)
-      if (!olderSeededRef.current) {
+      if (fillOpening && (openingRetriesRef.current === 1 || stickToBottomRef.current)) {
         olderSeededRef.current = true
         setHasMoreOlder(page.has_more)
       }
-      setMessages((prev) => mergeServerMessages(prev, page.messages))
+      setMessages((prev) => {
+        arrivingIdsRef.current.clear()
+        if (stickToBottomRef.current && document.visibilityState === 'visible') {
+          const arrivals = newMessageArrivalIds(prev, page.messages, initialized)
+          // 大批补齐（例如切回前台）直接呈现；正常一批消息依次轻推，避免同时闪现。
+          if (arrivals.length <= 6) arrivals.forEach((id, index) => arrivingIdsRef.current.set(id, index))
+        }
+        return mergeServerMessages(prev, page.messages)
+      })
       setError(null)
     } catch (err) {
       if (routeAgentRef.current !== forAgent) return
@@ -448,12 +548,13 @@ export function ChatHistoryPage() {
         setError(err instanceof Error ? err.message : '加载失败')
       }
     } finally {
+      if (refreshingAgentRef.current === forAgent) refreshingAgentRef.current = ''
       if (routeAgentRef.current === forAgent) setLoading(false)
     }
   }, [instanceId, agentId, navigate])
 
   /** Prefetch older messages when user scrolls near top */
-  const loadOlder = useCallback(async () => {
+  const loadOlder = useCallback(async (keepAtBottom = false) => {
     if (!instanceId || !agentId || loadingOlderRef.current || !hasMoreOlder) return
     const forAgent = agentId
     const oldest = messages.find((m) => !m.pending)
@@ -477,7 +578,7 @@ export function ChatHistoryPage() {
       requestAnimationFrame(() => {
         const node = threadRef.current
         if (!node) return
-        node.scrollTop = node.scrollHeight - prevHeight + prevTop
+        node.scrollTop = keepAtBottom ? node.scrollHeight : node.scrollHeight - prevHeight + prevTop
       })
     } catch (err) {
       if (routeAgentRef.current !== forAgent) return
@@ -490,12 +591,21 @@ export function ChatHistoryPage() {
     }
   }, [instanceId, agentId, hasMoreOlder, messages, navigate])
 
+  /** 短消息在大屏 iPhone/iPad 上仍可能不足一屏；预取到可滚动再交给上滑分页。 */
+  useLayoutEffect(() => {
+    const el = threadRef.current
+    if (!loading && !loadingOlderRef.current && hasMoreOlder && messages.length > 0
+      && el && el.scrollHeight <= el.clientHeight + 1) {
+      void loadOlder(true)
+    }
+  }, [loading, loadingOlder, hasMoreOlder, messages, loadOlder])
+
   /** Enqueue Mac→relay message sync then read mirror (needed: mirror is not live SSE) */
-  const syncThenRefresh = useCallback(async () => {
+  const syncThenRefresh = useCallback(async (opening = false) => {
     if (!instanceId || !agentId) return
     const forAgent = agentId
     try {
-      await syncMessages(instanceId, forAgent, { limit: SYNC_LIMIT })
+      await syncMessages(instanceId, forAgent, { limit: opening ? OPENING_SYNC_LIMIT : SYNC_LIMIT })
     } catch {
       /* offline Mac: still try mirror read */
     }
@@ -508,16 +618,19 @@ export function ChatHistoryPage() {
     let cancelled = false
     const forAgent = agentId
     setLoading(true)
+    arrivingIdsRef.current.clear()
     setMessages([])
     setPermQueue([])
     setHasMoreOlder(false)
     olderSeededRef.current = false
+    openingRetriesRef.current = 0
+    openingSatisfiedRef.current = false
     stickToBottomRef.current = true
     // 切换对话时作废上一数字人的延迟补拉，避免把 A 的后续输出灌进 B
     followUpTimersRef.current.forEach((id) => window.clearTimeout(id))
     followUpTimersRef.current = []
     void (async () => {
-      if (!cancelled && routeAgentRef.current === forAgent) await syncThenRefresh()
+      if (!cancelled && routeAgentRef.current === forAgent) await syncThenRefresh(true)
     })()
     // Keep pulling Mac messages into the mirror while this chat is open.
     const poll = window.setInterval(() => {
@@ -634,6 +747,7 @@ export function ChatHistoryPage() {
   const autoReviewOn = agentAutoReview(agent?.payload)
   const approveAllOn = agentAutoApproveAll(agent?.payload)
   const busy = agentBusy(agent?.status) || awaitingReply
+  const displayRows = useMemo(() => buildMobileChatRows(messages, busy), [messages, busy])
   const pendingPerm = permQueue[0] ?? null
   const pendingMore = Math.max(0, permQueue.length - 1)
 
@@ -796,9 +910,10 @@ export function ChatHistoryPage() {
     q: string,
     atts: ChatImageAttachment[],
     mode?: AskMode,
+    uploadingMessageId?: string,
   ) {
     const displayQ = q || (atts.length ? '请查看图片' : '')
-    const optimisticId = `local-${Date.now()}`
+    const optimisticId = uploadingMessageId || `local-${Date.now()}`
     const optimistic: LocalBubble = {
       message_id: optimisticId,
       agent_id: forAgent,
@@ -809,7 +924,10 @@ export function ChatHistoryPage() {
       synced_at: Date.now(),
       pending: true,
     }
-    setMessages((prev) => sortMessages([...prev, optimistic]))
+    arrivingIdsRef.current.set(optimisticId, 0)
+    setMessages((prev) => sortMessages(uploadingMessageId
+      ? prev.map((m) => m.message_id === uploadingMessageId ? optimistic : m)
+      : [...prev, optimistic]))
     stickToBottomRef.current = true
     awaitSinceRef.current = Date.now()
     replySeenRef.current = new Set(
@@ -867,6 +985,22 @@ export function ChatHistoryPage() {
     if (!q && pendingImages.length === 0) return
     const forAgent = agentId
     const forInstance = instanceId
+    // 上传图片可能耗时；先显示文字，再在同一条乐观消息上补齐附件。
+    const uploadingMessageId = q && pendingImages.length && !busy ? `local-upload-${Date.now()}` : ''
+    if (uploadingMessageId) {
+      arrivingIdsRef.current.set(uploadingMessageId, 0)
+      setMessages((prev) => sortMessages([...prev, {
+        message_id: uploadingMessageId,
+        agent_id: forAgent,
+        role: 'user',
+        content: q,
+        payload: {},
+        created_at: Date.now(),
+        synced_at: Date.now(),
+        pending: true,
+      }]))
+      stickToBottomRef.current = true
+    }
     tapHaptic()
     setSending(true)
     setError(null)
@@ -881,9 +1015,13 @@ export function ChatHistoryPage() {
         setTqChoice({ question: q, attachments: atts })
         return
       }
-      await dispatchAsk(forInstance, forAgent, q, atts)
+      await dispatchAsk(forInstance, forAgent, q, atts, undefined, uploadingMessageId || undefined)
     } catch (err) {
       if (routeAgentRef.current !== forAgent) return
+      if (uploadingMessageId) {
+        arrivingIdsRef.current.delete(uploadingMessageId)
+        setMessages((prev) => prev.filter((m) => m.message_id !== uploadingMessageId))
+      }
       if (!handleApiError(err)) {
         setError(err instanceof Error ? err.message : '发送失败')
       }
@@ -1121,7 +1259,35 @@ export function ChatHistoryPage() {
           {!loading && messages.length === 0 ? (
             <p className="muted chat-thread-hint">暂无消息，发送一条开始对话</p>
           ) : null}
-          {messages.map((m) => {
+          {displayRows.map((row) => {
+            if (row.kind === 'commands') {
+              return (
+                <CommandProcess key={row.key} count={row.commands.length} live={row.live}>
+                  {row.commands.map((command) => {
+                    const parsed = parseCommandMessage(command.content, command.payload)
+                    return (
+                      <article
+                        key={command.message_id}
+                        className={`chat-bubble bubble-special bubble-command role-command${arrivingIdsRef.current.has(command.message_id) ? ' bubble-arriving' : ''}`}
+                        style={arrivingIdsRef.current.has(command.message_id) ? { animationDelay: `${arrivingIdsRef.current.get(command.message_id)! * 45}ms` } : undefined}
+                        onAnimationEnd={(event) => {
+                          if (event.target === event.currentTarget && event.animationName === 'chat-bubble-arrive') {
+                            arrivingIdsRef.current.delete(command.message_id)
+                          }
+                        }}
+                      >
+                        <header>
+                          <span>{parsed.decision === 'deny' ? '已拒绝命令' : '已执行命令'}</span>
+                          {parsed.by ? <span className="cmd-by">{byLabel(parsed.by)}</span> : null}
+                        </header>
+                        <CmdBlock content={command.content} payload={command.payload} />
+                      </article>
+                    )
+                  })}
+                </CommandProcess>
+              )
+            }
+            const m = row.message
             const role = m.role ?? 'unknown'
             const isUser = role === 'user'
             const isAssistant = role === 'assistant'
@@ -1134,6 +1300,7 @@ export function ChatHistoryPage() {
             const isSpecial =
               isCommand || isAuto || isSystem || isStatus || isInvokeQuote || isInvokeDivider
             const cmd = isCommand ? parseCommandMessage(m.content, m.payload) : null
+            const imageAttachments = attachmentsFromPayload(m.payload).filter((image) => !!image.url)
             const label = isUser
               ? '你'
               : isAssistant
@@ -1155,9 +1322,15 @@ export function ChatHistoryPage() {
                             : role || '消息'
 
             return (
+              <div key={m.message_id} className={`chat-message-group${isUser ? ' is-user' : ''}`}>
               <article
-                key={m.message_id}
-                className={`chat-bubble role-${role}${isUser ? ' bubble-user' : ''}${isAssistant ? ' bubble-assistant' : ''}${isSpecial ? ' bubble-special' : ''}${isCommand ? ' bubble-command' : ''}${m.failed ? ' failed' : ''}${m.pending ? ' pending' : ''}${m.queued ? ' queued' : ''}`}
+                className={`chat-bubble role-${role}${isUser ? ' bubble-user' : ''}${isAssistant ? ' bubble-assistant' : ''}${isSpecial ? ' bubble-special' : ''}${isCommand ? ' bubble-command' : ''}${m.failed ? ' failed' : ''}${m.pending ? ' pending' : ''}${m.queued ? ' queued' : ''}${arrivingIdsRef.current.has(m.message_id) ? ' bubble-arriving' : ''}`}
+                style={arrivingIdsRef.current.has(m.message_id) ? { animationDelay: `${arrivingIdsRef.current.get(m.message_id)! * 45}ms` } : undefined}
+                onAnimationEnd={(event) => {
+                  if (event.target === event.currentTarget && event.animationName === 'chat-bubble-arrive') {
+                    arrivingIdsRef.current.delete(m.message_id)
+                  }
+                }}
               >
                 <header className={isAssistant ? 'bubble-agent-head' : undefined}>
                   {isAssistant ? (
@@ -1216,26 +1389,11 @@ export function ChatHistoryPage() {
                 ) : (
                   <p className="bubble-plain">{m.content || ''}</p>
                 )}
-                {(() => {
-                  const imgs = attachmentsFromPayload(m.payload)
-                  if (!imgs.length) return null
-                  return (
-                    <div className="chat-msg-images">
-                      {imgs.map((a, i) =>
-                        a.url ? (
-                          <ChatAttachmentImage
-                            key={a.id || a.url || i}
-                            instanceId={instanceId}
-                            url={a.url}
-                            name={a.name || ''}
-                            onOpen={setLightboxSrc}
-                          />
-                        ) : null,
-                      )}
-                    </div>
-                  )
-                })()}
               </article>
+              {imageAttachments.length ? (
+                <ChatImageGallery instanceId={instanceId} images={imageAttachments} onOpen={openImageGallery} />
+              ) : null}
+              </div>
             )
           })}
           {/* 消息发送后保留原有的动态加载提示，直到新回复到达。 */}
@@ -1545,6 +1703,14 @@ export function ChatHistoryPage() {
           aria-modal="true"
           aria-label="图片预览"
           onClick={() => setLightboxSrc('')}
+          onTouchStart={(event) => { lightboxTouchStartRef.current = event.touches[0]?.clientX ?? null }}
+          onTouchEnd={(event) => {
+            const start = lightboxTouchStartRef.current
+            lightboxTouchStartRef.current = null
+            if (start == null) return
+            const delta = (event.changedTouches[0]?.clientX ?? start) - start
+            if (Math.abs(delta) > 45) moveLightbox(delta < 0 ? 1 : -1)
+          }}
         >
           <button
             type="button"
@@ -1557,8 +1723,14 @@ export function ChatHistoryPage() {
           >
             ×
           </button>
-          {/* 点图也可关闭，避免只能依赖右上角 */}
-          <img src={lightboxSrc} alt="" onClick={() => setLightboxSrc('')} />
+          <img src={lightboxSrc} alt="放大图片" onClick={(event) => event.stopPropagation()} />
+          {lightboxImages.length > 1 ? (
+            <div className="chat-lightbox-controls" onClick={(event) => event.stopPropagation()}>
+              <button type="button" aria-label="上一张图片" disabled={lightboxImages.indexOf(lightboxSrc) === 0} onClick={() => moveLightbox(-1)}>‹</button>
+              <span>{lightboxImages.indexOf(lightboxSrc) + 1} / {lightboxImages.length}</span>
+              <button type="button" aria-label="下一张图片" disabled={lightboxImages.indexOf(lightboxSrc) === lightboxImages.length - 1} onClick={() => moveLightbox(1)}>›</button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
