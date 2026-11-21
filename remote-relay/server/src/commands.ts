@@ -403,6 +403,10 @@ export async function enqueueAndWait(
       body = outcome.result_json
     }
   }
+  if (action === 'chat.image.read') {
+    // 图片只作为本次已解锁请求的响应；不在命令历史中长期保留 Base64 内容。
+    db.prepare('UPDATE commands SET result_json = NULL WHERE id = ?').run(enq.command.id)
+  }
   return { ok: true, status: 'done', body }
 }
 

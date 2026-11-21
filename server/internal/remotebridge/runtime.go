@@ -20,6 +20,8 @@ type AgentRuntime interface {
 	AskManagedBackground(ctx context.Context, agentID int64, question string, atts []ChatAtt, mode string) error
 	// SaveChatImageFromBytes compresses and stores an uploaded image (local + optional OSS).
 	SaveChatImageFromBytes(ctx context.Context, raw []byte, filename string) (*ChatAtt, error)
+	// ReadChatImageBytes 仅按安全文件名读取聊天图片，不接受任意磁盘路径。
+	ReadChatImageBytes(ctx context.Context, name string) ([]byte, string, error)
 	StopManaged(agentID int64) bool
 
 	// 任务队列（手机轨 / 弹层）

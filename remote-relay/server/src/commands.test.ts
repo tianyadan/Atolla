@@ -448,4 +448,40 @@ describe('command queue and long-poll', () => {
       expect(result.httpStatus).toBe(504)
     }
   })
+
+  it('only returns a Mac image to an unlocked client and clears Base64 from command history', async () => {
+    await register({ actions: [...ACTIONS, 'chat.image.read'] })
+    const token = await siteToken()
+    const denied = await request(app)
+      .get(`/api/instances/${INSTANCE_ID}/chat-images/abc123.jpg`)
+      .set('Authorization', `Bearer ${token}`)
+    expect(denied.status).toBe(403)
+    const unlockToken = await unlock(token)
+
+    const macSide = (async () => {
+      let cmdId = ''
+      for (let i = 0; i < 100; i++) {
+        const row = db.prepare('SELECT id FROM commands WHERE action_type = ? ORDER BY created_at DESC LIMIT 1')
+          .get('chat.image.read') as { id: string } | undefined
+        if (row) { cmdId = row.id; break }
+        await new Promise((resolve) => setTimeout(resolve, 15))
+      }
+      expect(cmdId).toBeTruthy()
+      const poll = await longPoll(200)
+      expect(poll.body.commands[0].payload.name).toBe('abc123.jpg')
+      await postResult(cmdId, { status: 'done', body: { mime: 'image/jpeg', data_base64: 'aW1hZ2U=' } })
+      return cmdId
+    })()
+
+    const [response, cmdId] = await Promise.all([
+      request(app).get(`/api/instances/${INSTANCE_ID}/chat-images/abc123.jpg`)
+        .set('Authorization', `Bearer ${token}`)
+        .set('X-Instance-Unlock', unlockToken),
+      macSide,
+    ])
+    expect(response.status).toBe(200)
+    expect(response.body.data_base64).toBe('aW1hZ2U=')
+    const row = db.prepare('SELECT result_json FROM commands WHERE id = ?').get(cmdId) as { result_json: string | null }
+    expect(row.result_json).toBeNull()
+  })
 })

@@ -45,13 +45,22 @@ func (s *Service) ApplyLanRelayConfig(ctx context.Context) error {
 	return s.LanRelay.Start(cfg.Port)
 }
 
-func (s *Service) readLanRelayImage(_ context.Context, imageName string) (lanrelay.Image, error) {
+func (s *Service) readLanRelayImage(ctx context.Context, imageName string) (lanrelay.Image, error) {
+	data, contentType, err := s.ReadChatImageBytes(ctx, imageName)
+	return lanrelay.Image{Data: data, ContentType: contentType}, err
+}
+
+// ReadChatImageBytes 同时供局域网与云中继读取，限制文件名和响应大小。
+func (s *Service) ReadChatImageBytes(_ context.Context, imageName string) ([]byte, string, error) {
 	if !isSafeLanImageName(imageName) {
-		return lanrelay.Image{}, fmt.Errorf("invalid image name")
+		return nil, "", fmt.Errorf("invalid image name")
 	}
 	data, err := os.ReadFile(filepath.Join(s.ChatImageDir(), imageName))
 	if err != nil {
-		return lanrelay.Image{}, err
+		return nil, "", err
+	}
+	if len(data) > 8<<20 {
+		return nil, "", fmt.Errorf("image too large")
 	}
 	contentType := "image/jpeg"
 	switch strings.ToLower(filepath.Ext(imageName)) {
@@ -60,7 +69,7 @@ func (s *Service) readLanRelayImage(_ context.Context, imageName string) (lanrel
 	case ".webp":
 		contentType = "image/webp"
 	}
-	return lanrelay.Image{Data: data, ContentType: contentType}, nil
+	return data, contentType, nil
 }
 
 func isSafeLanImageName(name string) bool {

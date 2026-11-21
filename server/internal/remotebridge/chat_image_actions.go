@@ -47,3 +47,31 @@ func handleChatImageUpload(ec *ExecContext) (any, error) {
 		"name": att.Name,
 	}, nil
 }
+
+// 云中继不能直接访问 Mac 的 /api/chat-images；按文件名从已解锁的实例回传图片。
+func handleChatImageRead(ec *ExecContext) (any, error) {
+	if ec.Runtime == nil {
+		return nil, fmt.Errorf("agent runtime not configured")
+	}
+	name, _ := ec.Payload["name"].(string)
+	if !safeChatImageName(name) {
+		return nil, fmt.Errorf("invalid image name")
+	}
+	data, mime, err := ec.Runtime.ReadChatImageBytes(ec.Context, name)
+	if err != nil {
+		return nil, err
+	}
+	// 中继的命令结果请求上限为 5 MB；Base64 膨胀后需留出 JSON 余量。
+	if len(data) > 3<<20 {
+		return nil, fmt.Errorf("image too large for relay")
+	}
+	return map[string]any{"data_base64": base64.StdEncoding.EncodeToString(data), "mime": mime}, nil
+}
+
+func safeChatImageName(name string) bool {
+	if name == "" || strings.ContainsAny(name, `/\\`) || strings.Contains(name, "..") {
+		return false
+	}
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, ".jpg") || strings.HasSuffix(lower, ".jpeg") || strings.HasSuffix(lower, ".png") || strings.HasSuffix(lower, ".webp")
+}

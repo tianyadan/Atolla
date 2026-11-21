@@ -52,6 +52,9 @@ func (s *stubRuntime) AskSiriReceptionist(_ context.Context, question string) (a
 func (s *stubRuntime) SaveChatImageFromBytes(context.Context, []byte, string) (*ChatAtt, error) {
 	return &ChatAtt{ID: "x", URL: "https://example.com/x.jpg", Mime: "image/jpeg", Name: "x.jpg"}, nil
 }
+func (s *stubRuntime) ReadChatImageBytes(context.Context, string) ([]byte, string, error) {
+	return []byte("test-image"), "image/jpeg", nil
+}
 
 func (s *stubRuntime) StopManaged(agentID int64) bool {
 	s.agent = agentID

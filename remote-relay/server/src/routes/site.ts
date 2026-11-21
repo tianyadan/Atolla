@@ -1272,6 +1272,22 @@ export function createSiteRouter(db: RelayDatabase, unlockFailLock: FailLockLimi
     },
   )
 
+  /** 从已解锁的 Mac 按图片文件名读取；不暴露本机路径或未授权公开 URL。 */
+  router.get(
+    '/instances/:id/chat-images/:name',
+    guard,
+    needUnlock,
+    async (req: Request, res: Response) => {
+      const instanceId = routeParam(req.params.id)
+      const name = routeParam(req.params.name)
+      if (!instanceId || !/^[a-zA-Z0-9_-]+\.(?:jpe?g|png|webp)$/i.test(name)) {
+        res.status(400).json({ error: 'Invalid chat image name' })
+        return
+      }
+      await respondRpc(res, instanceId, 'chat.image.read', { name })
+    },
+  )
+
   /** Upload compressed chat image (base64) via Mac SaveChatImage */
   router.post(
     '/instances/:id/agents/:agentId/chat-images',
