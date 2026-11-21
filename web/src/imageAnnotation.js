@@ -1,4 +1,5 @@
 export const ANNOTATION_MAX_EDGE = 1600
+export const ANNOTATION_BACKGROUND = '#ffffff'
 
 export function fitAnnotationSize(width, height, maxEdge = ANNOTATION_MAX_EDGE) {
   const safeWidth = Math.max(1, Math.round(Number(width) || 1))

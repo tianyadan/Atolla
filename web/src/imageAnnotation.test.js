@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  ANNOTATION_BACKGROUND,
   HistoryStack,
   annotationFileName,
   beginAnnotationSave,
@@ -9,6 +10,10 @@ import {
   fitAnnotationSize,
   replacePendingAnnotation,
 } from './imageAnnotation.js'
+
+test('flattened jpeg uses an explicit white background', () => {
+  assert.equal(ANNOTATION_BACKGROUND, '#ffffff')
+})
 
 test('canEditPendingImage rejects gif and active upload states', () => {
   assert.deepEqual(canEditPendingImage({ file: { type: 'image/gif', name: 'demo.gif' } }), {

@@ -1,6 +1,7 @@
 import type { PendingImage } from './chatImages'
 
 export const ANNOTATION_MAX_EDGE = 1600
+export const ANNOTATION_BACKGROUND = '#ffffff'
 
 export function fitAnnotationSize(
   width: number,

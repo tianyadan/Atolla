@@ -2,6 +2,7 @@ import { App } from '@capacitor/app'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import {
+  ANNOTATION_BACKGROUND,
   HistoryStack,
   annotationFileName,
   fitAnnotationSize,
@@ -181,7 +182,14 @@ export function ImageAnnotationEditor({ sourceFile, sourceUrl, onCancel, onSave,
         fabricRef.current = fabric
         const background = await fabric.FabricImage.fromURL(sourceUrl)
         const size = fitAnnotationSize(background.width, background.height)
-        const canvas = new fabric.Canvas(element, { width: size.width, height: size.height, preserveObjectStacking: true, selection: false })
+        const canvas = new fabric.Canvas(element, {
+          width: size.width,
+          height: size.height,
+          // JPEG 不支持透明通道，显式铺白避免透明 PNG 保存后出现黑底。
+          backgroundColor: ANNOTATION_BACKGROUND,
+          preserveObjectStacking: true,
+          selection: false,
+        })
         canvasRef.current = canvas
         canvas.freeDrawingBrush = new fabric.PencilBrush(canvas)
         applyBrush()

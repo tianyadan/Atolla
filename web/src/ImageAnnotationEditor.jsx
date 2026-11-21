@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  ANNOTATION_BACKGROUND,
   HistoryStack,
   annotationFileName,
   beginAnnotationSave,
@@ -177,6 +178,8 @@ export default function ImageAnnotationEditor({ sourceFile, sourceUrl, onCancel,
         const canvas = new fabric.Canvas(canvasElement, {
           width: size.width,
           height: size.height,
+          // JPEG 不支持透明通道，显式铺白避免透明 PNG 保存后出现黑底。
+          backgroundColor: ANNOTATION_BACKGROUND,
           preserveObjectStacking: true,
           selection: false,
         })

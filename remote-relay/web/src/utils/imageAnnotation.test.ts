@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  ANNOTATION_BACKGROUND,
   HistoryStack,
   annotationFileName,
   canEditPendingImage,
@@ -21,6 +22,10 @@ function pending(localId: string, previewUrl: string): PendingImage {
 }
 
 describe('mobile image annotation helpers', () => {
+  it('uses an explicit white background for flattened jpeg output', () => {
+    expect(ANNOTATION_BACKGROUND).toBe('#ffffff')
+  })
+
   it('rejects gif and active uploads before opening the editor', () => {
     expect(canEditPendingImage({ ...pending('gif', 'blob:gif'), file: { name: 'demo.gif', type: 'image/gif' } as File })).toEqual({ ok: false, reason: '暂不支持编辑 GIF' })
     expect(canEditPendingImage({ ...pending('busy', 'blob:busy'), uploading: true })).toEqual({ ok: false, reason: '图片正在上传' })
