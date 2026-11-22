@@ -7,7 +7,7 @@ const API = '/api'
 const STATUS_ZH = {
   generating: '生成中',
   ready: '可认领',
-  failed: '待补全',
+  failed: '生成失败',
 }
 
 /**
@@ -216,7 +216,7 @@ export default function LegacyMemoryShelf({ authHeaders, onUnauthorized, active 
               <p className="muted">AI 正在整理离职记忆，请稍候…</p>
             )}
             {detail.error_message && (
-              <p className="muted">备注：{detail.error_message}</p>
+              <p className="lm-generation-error" role="alert">生成错误：{detail.error_message}</p>
             )}
             <div className="modal-actions lm-reader-actions">
               <button type="button" className="ghost" disabled={busy} onClick={() => setDetail(null)}>关闭</button>

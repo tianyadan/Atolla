@@ -33,33 +33,33 @@ func AllLegacyMemorySections() []string {
 
 // LegacyMemory is a dismiss-generated memory book.
 type LegacyMemory struct {
-	ID              int64     `json:"id"`
-	SourceAgentID   int64     `json:"source_agent_id"`
-	AgentName       string    `json:"agent_name"`
-	JobTitle        string    `json:"job_title"`
-	AvatarURL       string    `json:"avatar_url"`
-	Engine          string    `json:"engine"`
-	SectionsJSON    string    `json:"sections_json"`
-	Sections        []string  `json:"sections,omitempty"`
-	BodyMarkdown    string    `json:"body_markdown"`
-	MaterialsJSON   string    `json:"materials_json,omitempty"`
-	Status          string    `json:"status"` // generating | ready | failed | claimed
-	ErrorMessage    string    `json:"error_message,omitempty"`
-	ClaimedByAgent  int64     `json:"claimed_by_agent_id,omitempty"`
-	ClaimedAt       *time.Time `json:"claimed_at,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID             int64      `json:"id"`
+	SourceAgentID  int64      `json:"source_agent_id"`
+	AgentName      string     `json:"agent_name"`
+	JobTitle       string     `json:"job_title"`
+	AvatarURL      string     `json:"avatar_url"`
+	Engine         string     `json:"engine"`
+	SectionsJSON   string     `json:"sections_json"`
+	Sections       []string   `json:"sections,omitempty"`
+	BodyMarkdown   string     `json:"body_markdown"`
+	MaterialsJSON  string     `json:"materials_json,omitempty"`
+	Status         string     `json:"status"` // generating | ready | failed | claimed
+	ErrorMessage   string     `json:"error_message,omitempty"`
+	ClaimedByAgent int64      `json:"claimed_by_agent_id,omitempty"`
+	ClaimedAt      *time.Time `json:"claimed_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 // AgentLegacyMemoryMount records a one-time inheritance on an agent.
 type AgentLegacyMemoryMount struct {
-	ID               int64     `json:"id"`
-	AgentID          int64     `json:"agent_id"`
-	LegacyMemoryID   int64     `json:"legacy_memory_id"`
-	SourceAgentName  string    `json:"source_agent_name"`
-	SourceJobTitle   string    `json:"source_job_title"`
-	SourceAvatarURL  string    `json:"source_avatar_url"`
-	MountedAt        time.Time `json:"mounted_at"`
+	ID              int64     `json:"id"`
+	AgentID         int64     `json:"agent_id"`
+	LegacyMemoryID  int64     `json:"legacy_memory_id"`
+	SourceAgentName string    `json:"source_agent_name"`
+	SourceJobTitle  string    `json:"source_job_title"`
+	SourceAvatarURL string    `json:"source_avatar_url"`
+	MountedAt       time.Time `json:"mounted_at"`
 }
 
 // EnsureLegacyMemorySchema creates tables for dismiss memory books.
@@ -87,7 +87,7 @@ CREATE TABLE IF NOT EXISTS legacy_memories (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`); err != nil {
 		return err
 	}
-	err := s.execDDL(ctx, `
+	if err := s.execDDL(ctx, `
 CREATE TABLE IF NOT EXISTS agent_legacy_memory_mounts (
   id BIGINT NOT NULL AUTO_INCREMENT,
   agent_id BIGINT NOT NULL,
@@ -100,7 +100,13 @@ CREATE TABLE IF NOT EXISTS agent_legacy_memory_mounts (
   UNIQUE KEY uk_alm_mem (legacy_memory_id),
   KEY idx_alm_agent (agent_id),
   CONSTRAINT fk_alm_agent FOREIGN KEY (agent_id) REFERENCES managed_agents(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`); err != nil {
+		return err
+	}
+	// 旧版本会把模型生成失败的兜底素材错误标成 ready，启动时恢复真实失败状态。
+	_, err := s.db.ExecContext(ctx, `
+UPDATE legacy_memories SET status='failed'
+ WHERE status='ready' AND TRIM(COALESCE(error_message,''))<>''`)
 	return err
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os/exec"
@@ -15,6 +16,14 @@ import (
 )
 
 const maxLegacyMountsPerAgent = 5
+
+const (
+	legacyMemoryGenerationTimeout = 6 * time.Minute
+	legacyMemoryModelTimeout      = 4 * time.Minute
+)
+
+// 离职时可能批量解聘多个员工。串行生成可避免多个 CLI 同时抢占内存后被系统杀死。
+var legacyMemoryGenerationGate = make(chan struct{}, 1)
 
 // LegacySectionMeta describes a dismiss checklist item for API/UI.
 type LegacySectionMeta struct {
@@ -114,33 +123,37 @@ func normalizeLegacySections(in []string) []string {
 }
 
 type legacyMaterials struct {
-	AgentName    string   `json:"agent_name"`
-	JobTitle     string   `json:"job_title"`
-	Engine       string   `json:"engine"`
-	RulesPrompt  string   `json:"rules_prompt"`
-	Workspace    string   `json:"workspace"`
-	Sections     []string `json:"sections"`
-	RecentChat   string   `json:"recent_chat"`
-	Commands     string   `json:"commands"`
-	Skills       string   `json:"skills"`
-	DBSources    string   `json:"db_sources"`
-	ServerSources string  `json:"server_sources"`
+	AgentName          string   `json:"agent_name"`
+	JobTitle           string   `json:"job_title"`
+	Engine             string   `json:"engine"`
+	RulesPrompt        string   `json:"rules_prompt"`
+	Workspace          string   `json:"workspace"`
+	Sections           []string `json:"sections"`
+	RecentChat         string   `json:"recent_chat"`
+	Commands           string   `json:"commands"`
+	Skills             string   `json:"skills"`
+	DBSources          string   `json:"db_sources"`
+	ServerSources      string   `json:"server_sources"`
+	CollectionWarnings []string `json:"collection_warnings,omitempty"`
 }
 
 func (s *Service) collectLegacyMaterials(ctx context.Context, a *store.ManagedAgent, sections []string) legacyMaterials {
 	m := legacyMaterials{
 		AgentName:   a.Name,
 		Engine:      a.Engine,
-		RulesPrompt: TruncateRunes(a.RulesPrompt, 4000),
+		RulesPrompt: TruncateRunes(a.RulesPrompt, 8000),
 		Workspace:   a.WorkspacePath,
 		Sections:    sections,
 	}
 	if a.ConversationID > 0 {
-		turns, _ := s.Store.RecentTurns(ctx, a.ConversationID, 12)
+		turns, err := s.Store.RecentTurns(ctx, a.ConversationID, 20)
+		if err != nil {
+			m.CollectionWarnings = append(m.CollectionWarnings, "近期对话读取失败: "+TruncateRunes(err.Error(), 120))
+		}
 		var b strings.Builder
 		for _, t := range turns {
-			u := TruncateRunes(strings.TrimSpace(t.User), 200)
-			as := TruncateRunes(strings.TrimSpace(t.Assistant), 200)
+			u := TruncateRunes(strings.TrimSpace(t.User), 600)
+			as := TruncateRunes(strings.TrimSpace(t.Assistant), 600)
 			if u != "" {
 				b.WriteString("用户: " + u + "\n")
 			}
@@ -150,19 +163,31 @@ func (s *Service) collectLegacyMaterials(ctx context.Context, a *store.ManagedAg
 		}
 		m.RecentChat = b.String()
 	}
-	audits, _ := s.Store.ListCommandAudits(ctx, a.ConversationID, a.ID, 40)
+	audits, auditErr := s.Store.ListCommandAudits(ctx, a.ConversationID, a.ID, 40)
+	if auditErr != nil {
+		m.CollectionWarnings = append(m.CollectionWarnings, "命令审计读取失败: "+TruncateRunes(auditErr.Error(), 120))
+	}
 	if len(audits) > 0 {
 		var b strings.Builder
+		seen := map[string]bool{}
 		for _, c := range audits {
 			line := strings.TrimSpace(c.CommandText)
 			if line == "" {
 				line = c.ToolName
 			}
+			key := c.Decision + "\x00" + line
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			b.WriteString(fmt.Sprintf("- [%s] %s\n", c.Decision, TruncateRunes(line, 160)))
 		}
 		m.Commands = b.String()
 	}
-	skills, _ := s.Store.ListAgentSkills(ctx, a.ID)
+	skills, skillsErr := s.Store.ListAgentSkills(ctx, a.ID)
+	if skillsErr != nil {
+		m.CollectionWarnings = append(m.CollectionWarnings, "技能读取失败: "+TruncateRunes(skillsErr.Error(), 120))
+	}
 	if len(skills) > 0 {
 		var b strings.Builder
 		for _, sk := range skills {
@@ -180,6 +205,8 @@ func (s *Service) collectLegacyMaterials(ctx context.Context, a *store.ManagedAg
 				d.Name, d.DBType, d.URL, d.DatabaseName, store.DBSourcePermCode(d)))
 		}
 		m.DBSources = b.String()
+	} else {
+		m.CollectionWarnings = append(m.CollectionWarnings, "数据库配置读取失败: "+TruncateRunes(err.Error(), 120))
 	}
 	if srvs, err := s.Store.ListServerSources(ctx, a.ID); err == nil {
 		var b strings.Builder
@@ -188,29 +215,31 @@ func (s *Service) collectLegacyMaterials(ctx context.Context, a *store.ManagedAg
 				srv.Name, srv.Host, srv.Username, srv.AllowDelete, srv.AllowDockerRestart))
 		}
 		m.ServerSources = b.String()
+	} else {
+		m.CollectionWarnings = append(m.CollectionWarnings, "服务器配置读取失败: "+TruncateRunes(err.Error(), 120))
 	}
 	return m
 }
 
 func (s *Service) generateLegacyMemoryAsync(memID int64) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	legacyMemoryGenerationGate <- struct{}{}
+	defer func() { <-legacyMemoryGenerationGate }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), legacyMemoryGenerationTimeout)
 	defer cancel()
 	mem, err := s.Store.GetLegacyMemory(ctx, memID)
 	if err != nil || mem == nil {
 		return
 	}
 	body, genErr := s.generateLegacyMemoryBody(ctx, mem)
-	if genErr != nil || strings.TrimSpace(body) == "" {
-		msg := "生成失败"
-		if genErr != nil {
-			msg = TruncateRunes(genErr.Error(), 200)
-		}
-		fallback := s.fallbackLegacyMemoryBody(mem)
-		_ = s.Store.UpdateLegacyMemoryBodyStatus(ctx, memID, fallback, "ready", msg)
-		log.Printf("legacy memory %d generate warn: %v", memID, genErr)
+	storedBody, status, message := legacyMemoryGenerationOutcome(mem, body, genErr)
+	if err := s.Store.UpdateLegacyMemoryBodyStatus(ctx, memID, storedBody, status, message); err != nil {
+		log.Printf("legacy memory %d persist result: %v", memID, err)
 		return
 	}
-	_ = s.Store.UpdateLegacyMemoryBodyStatus(ctx, memID, body, "ready", "")
+	if status == "failed" {
+		log.Printf("legacy memory %d generate warn: %s", memID, message)
+	}
 }
 
 func (s *Service) generateLegacyMemoryBody(ctx context.Context, mem *store.LegacyMemory) (string, error) {
@@ -223,47 +252,9 @@ func (s *Service) generateLegacyMemoryBody(ctx context.Context, mem *store.Legac
 	if mats.AgentName == "" {
 		mats.AgentName = mem.AgentName
 	}
-	secLabels := map[string]string{}
-	for _, c := range LegacyMemorySectionCatalog() {
-		secLabels[c.ID] = c.Label
-	}
-	var want strings.Builder
-	for _, id := range mem.Sections {
-		want.WriteString("- " + secLabels[id] + " (" + id + ")\n")
-	}
-	sys := `你是「数字员工离职交接」秘书。根据素材写一份中文 Markdown 离职记忆书。
-要求：
-1. 只写用户勾选的章节；每章用二级标题。
-2. 凭据章节只写用途/账号名/存放位置线索，严禁输出任何明文密码、token、私钥。
-3. 信息不足的章节写「素材不足，待接手人补充」。
-4. 简洁、可交接；不要编造具体机密数据。
-5. 开头用一级标题：# 离职记忆 · {姓名}（{岗位}）`
+	sys, user := buildLegacyMemoryPrompts(mem, mats)
 
-	user := fmt.Sprintf(`姓名：%s
-岗位：%s
-引擎：%s
-需要章节：
-%s
-【规则摘要】
-%s
-【工作区】%s
-【近期对话】
-%s
-【命令审计】
-%s
-【技能】
-%s
-【数据源（无密码）】
-%s
-【服务器（无密码）】
-%s
-
-请输出完整 Markdown。`,
-		mem.AgentName, mem.JobTitle, mem.Engine, want.String(),
-		mats.RulesPrompt, mats.Workspace, mats.RecentChat, mats.Commands,
-		mats.Skills, mats.DBSources, mats.ServerSources)
-
-	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, legacyMemoryModelTimeout)
 	defer cancel()
 	// 新版 Claude CLI 用 --permission-mode，已无 --permission-prompts
 	cmd := exec.CommandContext(cctx, bin, "-p",
@@ -281,6 +272,9 @@ func (s *Service) generateLegacyMemoryBody(ctx context.Context, mem *store.Legac
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("离职记忆生成超时（%s）", legacyMemoryModelTimeout)
+		}
 		return "", fmt.Errorf("claude: %w (%s)", err, TruncateRunes(stderr.String(), 160))
 	}
 	out := strings.TrimSpace(stdout.String())
@@ -290,27 +284,126 @@ func (s *Service) generateLegacyMemoryBody(ctx context.Context, mem *store.Legac
 	return out, nil
 }
 
-func (s *Service) fallbackLegacyMemoryBody(mem *store.LegacyMemory) string {
+func buildLegacyMemoryPrompts(mem *store.LegacyMemory, mats legacyMaterials) (string, string) {
+	labels := legacySectionLabels()
+	var want strings.Builder
+	for _, id := range mem.Sections {
+		want.WriteString("- " + labels[id] + " (" + id + ")\n")
+	}
+	systemPrompt := `你是「数字员工离职交接」秘书。根据平台保存的素材写一份中文 Markdown 离职记忆书。
+要求：
+1. 只写用户勾选的章节；每章必须使用清单中的中文名称作为二级标题。
+2. 只允许写素材原文能够直接支持的事实，禁止补全、推测、合理化任何项目、成果、职责、进度或技术结论。
+3. 近期对话中的讨论、建议、计划不代表已经完成；AI 曾经声称“已完成”也不能单独作为成果证据。
+4. 命令审计只能证明列出的命令或文件操作发生过，不代表业务目标已经达成。
+5. 信息不足的章节必须写「素材不足，待接手人补充」，不能用常识生成内容。
+6. 凭据章节只写用途、账号名或存放位置线索，严禁输出任何明文密码、token、私钥。
+7. 开头使用一级标题：# 离职记忆 · {姓名}（{岗位}）。不要输出前言或代码围栏。`
+
+	userPrompt := fmt.Sprintf(`姓名：%s
+岗位：%s
+引擎：%s
+需要章节：
+%s
+【素材采集告警】
+%s
+【规则摘要】
+%s
+【工作区】%s
+【近期对话（仅表示讨论记录）】
+%s
+【命令审计（仅表示操作记录）】
+%s
+【技能】
+%s
+【数据源（无密码）】
+%s
+【服务器（无密码）】
+%s
+
+请严格按证据边界输出完整 Markdown。`,
+		mem.AgentName, mem.JobTitle, mem.Engine, want.String(),
+		strings.Join(mats.CollectionWarnings, "\n"), mats.RulesPrompt, mats.Workspace,
+		mats.RecentChat, mats.Commands, mats.Skills, mats.DBSources, mats.ServerSources)
+	return systemPrompt, userPrompt
+}
+
+func legacySectionLabels() map[string]string {
+	labels := make(map[string]string, len(LegacyMemorySectionCatalog()))
+	for _, item := range LegacyMemorySectionCatalog() {
+		labels[item.ID] = item.Label
+	}
+	return labels
+}
+
+func validateLegacyMemoryBody(mem *store.LegacyMemory, body string) error {
+	body = strings.TrimSpace(body)
+	if !strings.HasPrefix(body, "# 离职记忆") {
+		return fmt.Errorf("模型输出缺少离职记忆标题")
+	}
+	labels := legacySectionLabels()
+	for _, section := range mem.Sections {
+		label := labels[section]
+		if label != "" && !strings.Contains(body, "## "+label) {
+			return fmt.Errorf("模型输出缺少章节: %s", label)
+		}
+	}
+	return nil
+}
+
+func legacyMemoryGenerationOutcome(mem *store.LegacyMemory, body string, genErr error) (string, string, string) {
+	if genErr == nil && strings.TrimSpace(body) == "" {
+		genErr = fmt.Errorf("模型返回空内容")
+	}
+	if genErr == nil {
+		genErr = validateLegacyMemoryBody(mem, body)
+	}
+	if genErr != nil {
+		return legacyMemoryFailureBody(mem), "failed", TruncateRunes(genErr.Error(), 200)
+	}
+	return strings.TrimSpace(body), "ready", ""
+}
+
+func legacyMemoryFailureBody(mem *store.LegacyMemory) string {
 	var mats legacyMaterials
 	_ = json.Unmarshal([]byte(mem.MaterialsJSON), &mats)
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("# 离职记忆 · %s（%s）\n\n", mem.AgentName, mem.JobTitle))
-	b.WriteString("> 自动摘要未完全成功，以下为素材摘录，管理员可在书架中编辑补全。\n\n")
-	b.WriteString("## 基本档案\n\n")
-	b.WriteString(fmt.Sprintf("- 姓名：%s\n- 岗位：%s\n- 引擎：%s\n\n", mem.AgentName, mem.JobTitle, mem.Engine))
-	if mats.Skills != "" {
-		b.WriteString("## 技能摘要\n\n" + mats.Skills + "\n")
-	}
-	if mats.DBSources != "" {
-		b.WriteString("## 数据库知识\n\n" + mats.DBSources + "\n")
-	}
-	if mats.ServerSources != "" {
-		b.WriteString("## 服务器与部署\n\n" + mats.ServerSources + "\n")
-	}
-	if mats.Commands != "" {
-		b.WriteString("## 项目/命令线索\n\n" + TruncateRunes(mats.Commands, 2000) + "\n")
+	b.WriteString("> AI 生成失败。以下仅保存系统采集的原始素材快照，未经过推断；请修复错误后重新生成。\n\n")
+	labels := legacySectionLabels()
+	for _, section := range mem.Sections {
+		b.WriteString("## " + labels[section] + "\n\n")
+		content := ""
+		switch section {
+		case store.LegacySecProfile:
+			content = fmt.Sprintf("- 姓名：%s\n- 岗位：%s\n- 引擎：%s\n- 工作区：%s", mem.AgentName, mem.JobTitle, mem.Engine, mats.Workspace)
+		case store.LegacySecProjects, store.LegacySecDocs, store.LegacySecHabits, store.LegacySecOpenItems:
+			content = rawLegacyEvidence(mats.RecentChat, mats.Commands)
+		case store.LegacySecCredentials:
+			content = rawLegacyEvidence(mats.DBSources, mats.ServerSources)
+		case store.LegacySecDatabase:
+			content = mats.DBSources
+		case store.LegacySecServers:
+			content = mats.ServerSources
+		case store.LegacySecSkills:
+			content = mats.Skills
+		}
+		if strings.TrimSpace(content) == "" {
+			content = "素材不足，待接手人补充"
+		}
+		b.WriteString(TruncateRunes(strings.TrimSpace(content), 4000) + "\n\n")
 	}
 	return b.String()
+}
+
+func rawLegacyEvidence(parts ...string) string {
+	var nonEmpty []string
+	for _, part := range parts {
+		if text := strings.TrimSpace(part); text != "" {
+			nonEmpty = append(nonEmpty, text)
+		}
+	}
+	return strings.Join(nonEmpty, "\n\n")
 }
 
 // ListLegacyMemoryShelf returns books for the memory library.
