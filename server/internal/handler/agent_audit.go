@@ -78,7 +78,15 @@ func (h *Handler) AdminProfileTokenUsage(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"items": items, "from": from.Format("2006-01-02"), "to": to.AddDate(0, 0, -1).Format("2006-01-02")})
+	now := time.Now()
+	monthFrom := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local)
+	monthTo := monthFrom.AddDate(0, 1, 0)
+	summary, err := h.svc.Store.ProfileTokenUsageMonthStats(c.Request.Context(), monthFrom, monthTo, engine)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items, "summary": summary, "from": from.Format("2006-01-02"), "to": to.AddDate(0, 0, -1).Format("2006-01-02")})
 }
 
 // AdminAgentAuditOverview 审计看板概览。

@@ -141,6 +141,14 @@ type ProfileTokenUsageDay struct {
 	Estimated   bool   `json:"estimated"`
 }
 
+// ProfileTokenUsageMonthSummary 是个人页当前自然月的轻量工作概览。
+type ProfileTokenUsageMonthSummary struct {
+	MonthTotalTokens int64  `json:"month_total_tokens"`
+	LongestTaskMs    int64  `json:"longest_task_ms"`
+	EarliestWorkTime string `json:"earliest_work_time"`
+	LatestWorkTime   string `json:"latest_work_time"`
+}
+
 // AgentAskToolAggregate 按工具聚合。
 type AgentAskToolAggregate struct {
 	ToolName      string  `json:"tool_name"`
@@ -485,6 +493,64 @@ func (s *Store) ListProfileTokenUsage(ctx context.Context, from, to time.Time, e
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// ProfileTokenUsageMonthStats 汇总当前筛选引擎在指定自然月的 Token 与工作时间。
+func (s *Store) ProfileTokenUsageMonthStats(ctx context.Context, from, to time.Time, engine string) (*ProfileTokenUsageMonthSummary, error) {
+	engine = strings.ToLower(strings.TrimSpace(engine))
+	usageWhere := "usage_date >= ? AND usage_date < ?"
+	usageArgs := []any{from.Format("2006-01-02"), to.Format("2006-01-02")}
+	logWhere := "started_at >= ? AND started_at < ? AND status <> ?"
+	logArgs := []any{from, to, AgentAskStatusProcessing}
+	if engine != "" && engine != "all" {
+		usageWhere += " AND engine=?"
+		usageArgs = append(usageArgs, engine)
+		logWhere += " AND engine=?"
+		logArgs = append(logArgs, engine)
+	}
+
+	out := &ProfileTokenUsageMonthSummary{}
+	if err := s.db.QueryRowContext(ctx, fmt.Sprintf(`
+		SELECT COALESCE(SUM(total_tokens),0)
+		FROM agent_token_usage_records WHERE %s`, usageWhere), usageArgs...).Scan(&out.MonthTotalTokens); err != nil {
+		return nil, err
+	}
+
+	var earliest, latest any
+	if err := s.db.QueryRowContext(ctx, fmt.Sprintf(`
+		SELECT COALESCE(MAX(duration_ms),0), MIN(TIME(started_at)), MAX(TIME(started_at))
+		FROM agent_ask_logs WHERE %s`, logWhere), logArgs...).Scan(&out.LongestTaskMs, &earliest, &latest); err != nil {
+		return nil, err
+	}
+	out.EarliestWorkTime = formatSQLClock(earliest)
+	out.LatestWorkTime = formatSQLClock(latest)
+	return out, nil
+}
+
+func formatSQLClock(value any) string {
+	switch current := value.(type) {
+	case nil:
+		return ""
+	case time.Time:
+		if current.IsZero() {
+			return ""
+		}
+		return current.Format("15:04")
+	case []byte:
+		return normalizeSQLClock(string(current))
+	case string:
+		return normalizeSQLClock(current)
+	default:
+		return normalizeSQLClock(fmt.Sprint(current))
+	}
+}
+
+func normalizeSQLClock(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) >= 5 {
+		return value[:5]
+	}
+	return value
 }
 
 // InsertAgentAskToolCall 追加工具调用。

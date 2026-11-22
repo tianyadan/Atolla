@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { buildHeatmapLevels, formatTaskDuration, formatWorkTime, levelForHeatmap } from './profileTokenUsageScale.js'
 
 const API = '/api'
 const START_DAY = '2026-01-01'
+const EMPTY_SUMMARY = {
+  month_total_tokens: 0,
+  longest_task_ms: 0,
+  earliest_work_time: '',
+  latest_work_time: '',
+}
 
 const ENGINE_TABS = [
   { key: 'all', label: '全部引擎', tone: 'all' },
@@ -46,21 +53,19 @@ export function buildHeatmapDays(items, today = new Date()) {
 }
 
 export function formatTokenWan(tokens) {
-  const value = Math.max(0, Number(tokens) || 0) / 10_000
-  if (value === 0) return '0w'
+  const total = Math.max(0, Number(tokens) || 0)
+  // 一亿以内使用“万”；达到一亿后切换为“亿”，保持中文单位一致。
+  const useYi = total >= 100_000_000
+  const value = total / (useYi ? 100_000_000 : 10_000)
+  if (value === 0) return '0万'
   const digits = value >= 10 ? 0 : 1
-  return `${value.toFixed(digits).replace(/\.0$/, '')}w`
-}
-
-function levelFor(tokens, max) {
-  if (!tokens || !max) return 0
-  // 对数分段让少量日用量不会全部挤在最浅一级。
-  return Math.min(4, Math.max(1, Math.ceil((Math.log1p(tokens) / Math.log1p(max)) * 4)))
+  return `${value.toFixed(digits).replace(/\.0$/, '')}${useYi ? '亿' : '万'}`
 }
 
 export default function ProfileTokenUsage({ authHeaders, onUnauthorized, active }) {
   const [engine, setEngine] = useState('all')
   const [items, setItems] = useState([])
+  const [summary, setSummary] = useState(EMPTY_SUMMARY)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -78,6 +83,7 @@ export default function ProfileTokenUsage({ authHeaders, onUnauthorized, active 
       const body = await response.json()
       if (!response.ok) throw new Error(body.error || '读取 Token 用量失败')
       setItems(Array.isArray(body.items) ? body.items : [])
+      setSummary(body.summary || EMPTY_SUMMARY)
     } catch (requestError) {
       setError(String(requestError?.message || requestError))
     } finally {
@@ -88,7 +94,7 @@ export default function ProfileTokenUsage({ authHeaders, onUnauthorized, active 
   useEffect(() => { load() }, [load])
 
   const heatmap = useMemo(() => buildHeatmapDays(items), [items])
-  const max = useMemo(() => heatmap.reduce((highest, day) => Math.max(highest, day.tokens), 0), [heatmap])
+  const heatLevels = useMemo(() => buildHeatmapLevels(heatmap.map((day) => day.tokens)), [heatmap])
   const months = useMemo(() => heatmap.map((day, index) => {
     const date = dateFromKey(day.date)
     const isFirstDayOfMonth = date.getDate() === 1 && !day.beforeStart
@@ -127,7 +133,7 @@ export default function ProfileTokenUsage({ authHeaders, onUnauthorized, active 
               {heatmap.map((day) => (
                 <span
                   key={day.date}
-                  className={`profile-day level-${day.beforeStart ? 0 : levelFor(day.tokens, max)}${day.estimated ? ' is-estimated' : ''}`}
+                  className={`profile-day level-${day.beforeStart ? 0 : levelForHeatmap(day.tokens, heatLevels)}${day.estimated ? ' is-estimated' : ''}`}
                   data-tooltip={day.beforeStart ? '' : `${day.date} · ${formatTokenWan(day.tokens)}`}
                   aria-label={day.beforeStart ? undefined : `${day.date}，${formatTokenWan(day.tokens)}`}
                 />
@@ -137,8 +143,26 @@ export default function ProfileTokenUsage({ authHeaders, onUnauthorized, active 
         </div>
       </div>
       <footer className="profile-heatmap-foot">
-        <span className="profile-legend" aria-label="用量由低到高"><i className="level-0" />少<i className="level-1" /><i className="level-2" /><i className="level-3" /><i className="level-4" />多</span>
+        <span className="profile-legend" aria-label="用量由低到高"><i className="level-0" />少<i className="level-1" /><i className="level-2" /><i className="level-3" /><i className="level-4" /><i className="level-5" />多</span>
       </footer>
+      <dl className="profile-month-metrics" aria-label="本月工作指标">
+        <div className="profile-metric-card">
+          <dt>本月消耗总 Token</dt>
+          <dd>{formatTokenWan(summary.month_total_tokens)}</dd>
+        </div>
+        <div className="profile-metric-card">
+          <dt>最长任务时长</dt>
+          <dd>{formatTaskDuration(summary.longest_task_ms)}</dd>
+        </div>
+        <div className="profile-metric-card">
+          <dt>最早工作时间</dt>
+          <dd>{formatWorkTime(summary.earliest_work_time)}</dd>
+        </div>
+        <div className="profile-metric-card">
+          <dt>最晚工作时间</dt>
+          <dd>{formatWorkTime(summary.latest_work_time)}</dd>
+        </div>
+      </dl>
     </section>
   )
 }
