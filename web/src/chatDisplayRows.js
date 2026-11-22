@@ -4,6 +4,29 @@ export function messageKey(m, i) {
   return `i${i}`
 }
 
+/** 找出被用户手动终止的提问；终止标记只归属到它前面的最近一条用户消息。 */
+export function interruptedUserMessageKeys(chatLog) {
+  const list = Array.isArray(chatLog) ? chatLog : []
+  const keys = new Set()
+  let currentUserKey = ''
+  for (let i = 0; i < list.length; i++) {
+    const message = list[i]
+    if (message?.role === 'user') {
+      currentUserKey = messageKey(message, i)
+      continue
+    }
+    if (
+      currentUserKey
+      && message?.role === 'assistant'
+      && String(message.content || '').includes('⏹ 已终止本次对话')
+    ) {
+      keys.add(currentUserKey)
+      currentUserKey = ''
+    }
+  }
+  return keys
+}
+
 /** 历史轮次始终收起；仅当前运行轮次的命令逐条展示。 */
 export function buildChatDisplayRows(chatLog, loading) {
   const list = Array.isArray(chatLog) ? chatLog : []

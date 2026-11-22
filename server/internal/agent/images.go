@@ -68,6 +68,9 @@ func BuildUserContent(text string, images []ImagePart) []map[string]interface{} 
 			},
 		})
 	}
-	out = append(out, map[string]interface{}{"type": "text", "text": text})
+	// 纯图片消息不注入平台文案，也不发送空文本块。
+	if text = strings.TrimSpace(text); text != "" {
+		out = append(out, map[string]interface{}{"type": "text", "text": text})
+	}
 	return out
 }

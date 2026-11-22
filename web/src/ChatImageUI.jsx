@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 /**
  * 发送前图片预览条：缩略图可点放大 + 删除。
@@ -48,20 +48,22 @@ export function ChatAttachPreview({ items, onRemove, onOpen }) {
 }
 
 /**
- * 消息内缩略图网格，点击放大。
+ * 消息图片预览。用户消息可使用扑克牌式堆叠，避免多图占满对话区域。
  */
-export function ChatMessageImages({ attachments, onOpen }) {
+export function ChatMessageImages({ attachments, onOpen, stacked = false }) {
   const list = (attachments || []).filter((a) => a?.url)
   if (!list.length) return null
+  const imageUrls = list.map((item) => item.url)
   return (
-    <div className="chat-msg-images">
+    <div className={`chat-msg-images ${stacked ? 'stacked' : ''}`} aria-label={`${list.length} 张图片`}>
       {list.map((a, i) => (
         <button
           key={a.id || a.url || i}
           type="button"
           className="chat-msg-img"
-          onClick={() => onOpen?.(a.url)}
+          onClick={() => onOpen?.(a.url, i, imageUrls)}
           title={a.name || '查看大图'}
+          aria-label={`查看第 ${i + 1} 张图片`}
         >
           <img src={a.url} alt={a.name || ''} loading="lazy" />
         </button>
@@ -71,17 +73,35 @@ export function ChatMessageImages({ attachments, onOpen }) {
 }
 
 /**
- * 全屏 Lightbox 放大查看。
+ * 全屏 Lightbox 放大查看；多图时支持按钮、圆点、键盘和触摸滑动切换。
  */
-export function ChatLightbox({ src, onClose, onEdit, editDisabled = false, editTitle = '' }) {
+export function ChatLightbox({ src, images = [], onNavigate, onClose, onEdit, editDisabled = false, editTitle = '' }) {
+  const touchStartXRef = useRef(null)
+  const gallery = useMemo(() => {
+    const unique = [...new Set((images || []).filter(Boolean))]
+    if (src && !unique.includes(src)) unique.unshift(src)
+    return unique
+  }, [images, src])
+  const activeIndex = Math.max(0, gallery.indexOf(src))
+  const hasPrevious = activeIndex > 0
+  const hasNext = activeIndex < gallery.length - 1
+
+  const move = useCallback((offset) => {
+    const next = activeIndex + offset
+    if (next < 0 || next >= gallery.length) return
+    onNavigate?.(gallery[next], next)
+  }, [activeIndex, gallery, onNavigate])
+
   useEffect(() => {
     if (!src) return undefined
     const onKey = (e) => {
       if (e.key === 'Escape') onClose?.()
+      if (e.key === 'ArrowLeft') move(-1)
+      if (e.key === 'ArrowRight') move(1)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [src, onClose])
+  }, [src, move, onClose])
 
   if (!src) return null
   return (
@@ -109,11 +129,59 @@ export function ChatLightbox({ src, onClose, onEdit, editDisabled = false, editT
           编辑图片
         </button>
       )}
-      <img
-        src={src}
-        alt=""
-        onClick={(e) => e.stopPropagation()}
-      />
+      <div
+        className="chat-lightbox-stage"
+        onClick={(event) => event.stopPropagation()}
+        onTouchStart={(event) => { touchStartXRef.current = event.touches[0]?.clientX ?? null }}
+        onTouchEnd={(event) => {
+          const start = touchStartXRef.current
+          touchStartXRef.current = null
+          if (start == null) return
+          const distance = (event.changedTouches[0]?.clientX ?? start) - start
+          if (Math.abs(distance) < 48) return
+          move(distance > 0 ? -1 : 1)
+        }}
+      >
+        <div className="chat-lightbox-media">
+          {gallery.length > 1 && (
+            <button
+              type="button"
+              className="chat-lightbox-nav chat-lightbox-prev"
+              aria-label="查看上一张图片"
+              disabled={!hasPrevious}
+              onClick={() => move(-1)}
+            >
+              ‹
+            </button>
+          )}
+          <img key={src} src={src} alt={`第 ${activeIndex + 1} 张图片`} />
+          {gallery.length > 1 && (
+            <button
+              type="button"
+              className="chat-lightbox-nav chat-lightbox-next"
+              aria-label="查看下一张图片"
+              disabled={!hasNext}
+              onClick={() => move(1)}
+            >
+              ›
+            </button>
+          )}
+        </div>
+        {gallery.length > 1 && (
+          <div className="chat-lightbox-dots" aria-label={`共 ${gallery.length} 张图片`}>
+            {gallery.map((image, index) => (
+              <button
+                key={image}
+                type="button"
+                className={index === activeIndex ? 'active' : ''}
+                aria-label={`查看第 ${index + 1} 张图片`}
+                aria-current={index === activeIndex ? 'true' : undefined}
+                onClick={() => onNavigate?.(image, index)}
+              />
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

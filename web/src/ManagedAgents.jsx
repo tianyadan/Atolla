@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { hasBearerToken, shouldForceLogout } from './authRequest.js'
 import AgentMarkdown from './agentMarkdown.jsx'
 import StaticHtml from './staticHtml.jsx'
@@ -32,6 +32,7 @@ import {
   appendPendingImages,
   ensureUploadedAttachments,
   imageFilesFromDataTransfer,
+  pendingImagesFromAttachments,
   revokePendingImages,
 } from './chatImages.js'
 import { ChatAttachPreview, ChatLightbox, ChatMessageImages } from './ChatImageUI.jsx'
@@ -50,7 +51,7 @@ import {
   writeComposerDraft,
   writeComposerImages,
 } from './composerDrafts.js'
-import { buildChatDisplayRows, getEnteringLiveCommandKeys, messageKey } from './chatDisplayRows.js'
+import { buildChatDisplayRows, getEnteringLiveCommandKeys, interruptedUserMessageKeys, messageKey } from './chatDisplayRows.js'
 import { shouldPrefetchHistory } from './chatHistoryPaging.js'
 import { boundChatLog, nextHistoryWheelState } from './chatTimelineWindow.js'
 import TaskQueueRail from './TaskQueueRail.jsx'
@@ -435,12 +436,15 @@ export default function ManagedAgentsPanel({
     setComposerImageDrafts((drafts) => writeComposerImages(drafts, agentId, nextValue))
   }
   const [lightboxSrc, setLightboxSrc] = useState('')
+  const [lightboxImages, setLightboxImages] = useState([])
   const [lightboxPendingId, setLightboxPendingId] = useState('')
   const [annotationTargetId, setAnnotationTargetId] = useState('')
   const [attachBusy, setAttachBusy] = useState(false)
   const composerRef = useRef(null)
   const composerDropRef = useRef(null)
   const composerFileRef = useRef(null)
+  const restoreMessageLockRef = useRef(false)
+  const [restoredMessageKeys, setRestoredMessageKeys] = useState(() => new Set())
   const [busy, setBusy] = useState(false)
   const [renameDraft, setRenameDraft] = useState('')
   const [jobRoleDraft, setJobRoleDraft] = useState('')
@@ -477,6 +481,23 @@ export default function ManagedAgentsPanel({
   viewRef.current = { active, selectedId: selectedId, agents }
 
   const selected = agents.find((a) => a.id === selectedId) || null
+
+  /** 中断后的提问只恢复为草稿，不自动再次发送；同一按钮本次页面内只允许成功一次。 */
+  const restoreInterruptedMessage = useCallback((message, key) => {
+    if (!selectedId || restoreMessageLockRef.current || restoredMessageKeys.has(key)) return
+    restoreMessageLockRef.current = true
+    setQuestionForAgent(selectedId, String(message?.content || ''))
+    setPendingImagesForAgent(
+      selectedId,
+      pendingImagesFromAttachments(message?.attachments, `restore-${key}`),
+    )
+    setRestoredMessageKeys((current) => new Set(current).add(key))
+    window.setTimeout(() => {
+      restoreMessageLockRef.current = false
+      composerRef.current?.focus()
+      autosizeComposer()
+    }, 420)
+  }, [restoredMessageKeys, selectedId])
   const initializing = selected?.status === 'initializing'
   // sessVer：外部 session patch 必须驱动重渲染，否则 permQueue 更新不刷新审批卡
   void sessVer
@@ -2255,11 +2276,25 @@ export default function ManagedAgentsPanel({
 
   function openPendingImage(src, localId) {
     setLightboxSrc(src)
+    setLightboxImages(pendingImages.map((item) => item.previewUrl || item.uploaded?.url).filter(Boolean))
     setLightboxPendingId(localId)
+  }
+
+  function openMessageImage(src, _index, images = []) {
+    setLightboxPendingId('')
+    setLightboxImages(images)
+    setLightboxSrc(src)
+  }
+
+  function navigateLightbox(src) {
+    setLightboxSrc(src)
+    const pending = pendingImages.find((item) => (item.previewUrl || item.uploaded?.url) === src)
+    setLightboxPendingId(pending?.localId || '')
   }
 
   function closeLightbox() {
     setLightboxSrc('')
+    setLightboxImages([])
     setLightboxPendingId('')
   }
 
@@ -2790,7 +2825,9 @@ export default function ManagedAgentsPanel({
                   selected={selected}
                   selectedId={selectedId}
                   authHeaders={authHeaders}
-                  onOpenImage={(src) => { setLightboxPendingId(''); setLightboxSrc(src) }}
+                  onOpenImage={openMessageImage}
+                  onRestoreMessage={restoreInterruptedMessage}
+                  restoredMessageKeys={restoredMessageKeys}
                 />
                 {permQueue[0] && (
                   <PermCard
@@ -3385,6 +3422,8 @@ export default function ManagedAgentsPanel({
 
       <ChatLightbox
         src={lightboxSrc}
+        images={lightboxImages}
+        onNavigate={navigateLightbox}
         onClose={closeLightbox}
         onEdit={lightboxPendingId ? () => { setAnnotationTargetId(lightboxPendingId); closeLightbox() } : null}
         editDisabled={lightboxPendingId ? !canEditPendingImage(pendingImages.find((item) => item.localId === lightboxPendingId)).ok || attachBusy : false}
@@ -3677,7 +3716,7 @@ function commandPreview(content, max = 72) {
 
 /** 聊天记录只随消息/运行态更新；输入框逐字变化不再重建整段历史 DOM。 */
 const ChatTranscriptRows = memo(function ChatTranscriptRows({
-  chatLog, loading, selected, selectedId, authHeaders, onOpenImage,
+  chatLog, loading, selected, selectedId, authHeaders, onOpenImage, onRestoreMessage, restoredMessageKeys,
 }) {
   const previousLogRef = useRef(chatLog)
   const commandNodesRef = useRef(new Map())
@@ -3692,6 +3731,7 @@ const ChatTranscriptRows = memo(function ChatTranscriptRows({
       )
     })
   }, [chatLog, loading])
+  const interruptedKeys = interruptedUserMessageKeys(chatLog)
   return buildChatDisplayRows(chatLog, loading).map((row) => (
     row.kind === 'process' ? (
       <ProcessFold
@@ -3773,12 +3813,27 @@ const ChatTranscriptRows = memo(function ChatTranscriptRows({
             )}
           </div>
         ) : (
-          <div className="msg-body">
+          <>
             {(row.m.attachments || []).length > 0 && (
-              <ChatMessageImages attachments={row.m.attachments} onOpen={onOpenImage} />
+              <ChatMessageImages attachments={row.m.attachments} onOpen={onOpenImage} stacked />
             )}
-            {row.m.content ? <StaticHtml html={escapeHtml(row.m.content)} /> : null}
-          </div>
+            {row.m.content ? <div className="msg-body"><StaticHtml html={escapeHtml(row.m.content)} /></div> : null}
+            {interruptedKeys.has(row.key) && (
+              <button
+                type="button"
+                className="msg-restore-draft"
+                disabled={restoredMessageKeys.has(row.key)}
+                aria-label={restoredMessageKeys.has(row.key) ? '已恢复到输入框' : '恢复到输入框'}
+                title={restoredMessageKeys.has(row.key) ? '已恢复到输入框' : '恢复到输入框'}
+                onClick={() => onRestoreMessage(row.m, row.key)}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M9 7H5V3" />
+                  <path d="M5.6 7.3A8 8 0 1 1 4.2 15" />
+                </svg>
+              </button>
+            )}
+          </>
         )}
       </div>
     )

@@ -109,9 +109,6 @@ func (s *Service) AskReceptionistWith(ctx context.Context, visitorID, agentID, c
 	if question == "" && len(atts) == 0 {
 		return nil, fmt.Errorf("empty question")
 	}
-	if question == "" {
-		question = "请查看图片并回答相关问题。"
-	}
 	a, err := s.Store.GetManagedAgent(ctx, agentID)
 	if err != nil || a == nil {
 		return nil, fmt.Errorf("agent not found")

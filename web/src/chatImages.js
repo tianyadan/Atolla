@@ -87,6 +87,33 @@ export function appendPendingImages(prev, files) {
   return { next: list, overflow }
 }
 
+/** 将历史消息附件恢复为待发送图片；复用已上传文件，不重复占用上传带宽。 */
+export function pendingImagesFromAttachments(attachments, keyPrefix = 'restore') {
+  const seen = new Set()
+  const out = []
+  for (const [index, raw] of (attachments || []).entries()) {
+    const id = String(raw?.id || '').trim()
+    const url = String(raw?.url || '').trim()
+    const identity = id || url
+    if (!identity || seen.has(identity) || out.length >= MAX_CHAT_IMAGES) continue
+    seen.add(identity)
+    const uploaded = {
+      id,
+      url,
+      mime: String(raw?.mime || 'image/jpeg'),
+      name: String(raw?.name || ''),
+    }
+    out.push({
+      localId: `${keyPrefix}-${index}-${identity}`,
+      previewUrl: url,
+      uploading: false,
+      error: '',
+      uploaded,
+    })
+  }
+  return out
+}
+
 /** 释放预览 object URL */
 export function revokePendingImages(items) {
   for (const it of items || []) {

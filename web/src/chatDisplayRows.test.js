@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildChatDisplayRows, getEnteringLiveCommandKeys } from './chatDisplayRows.js'
+import { buildChatDisplayRows, getEnteringLiveCommandKeys, interruptedUserMessageKeys } from './chatDisplayRows.js'
 
 const earlierTurn = [
   { id: 1, role: 'user', content: '旧任务' },
@@ -77,4 +77,17 @@ test('服务端执行过程摘要直接形成按需加载折叠块', () => {
   assert.equal(rows[1].kind, 'process')
   assert.equal(rows[1].summary, summary)
   assert.deepEqual(rows[1].cmds, [])
+})
+
+test('只标记带手动终止提示的用户轮次', () => {
+  const log = [
+    { id: 1, role: 'user', content: '正常问题' },
+    { id: 2, role: 'assistant', content: '正常回答' },
+    { id: 3, role: 'user', content: '被终止问题' },
+    { id: 4, role: 'command', content: '执行中' },
+    { id: 5, role: 'assistant', content: '部分回答\n\n⏹ 已终止本次对话' },
+    { id: 6, role: 'user', content: '后续问题' },
+    { id: 7, role: 'assistant', content: '网络错误' },
+  ]
+  assert.deepEqual([...interruptedUserMessageKeys(log)], ['db-3'])
 })

@@ -34,9 +34,6 @@ func (s *Service) AskManagedBackground(ctx context.Context, agentID int64, quest
 	if q == "" && len(chatAtts) == 0 {
 		return fmt.Errorf("question required")
 	}
-	if q == "" {
-		q = "请查看图片"
-	}
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	// 活跃 Task Plan：待确认须先处理；执行/暂停中插话入队。
 	if phase, hasPlan := s.HasBlockingTaskPlan(ctx, agentID); hasPlan {
@@ -397,9 +394,6 @@ func (s *Service) askManagedCore(ctx context.Context, a *store.ManagedAgent, fix
 	question = strings.TrimSpace(question)
 	if question == "" && len(atts) == 0 {
 		return nil, fmt.Errorf("empty question")
-	}
-	if question == "" {
-		question = "请查看图片并回答相关问题。"
 	}
 	userQuestion := question
 	// v0.2.18：不再注入平台历史/Memory；上下文靠引擎 resume + 本轮问题。
