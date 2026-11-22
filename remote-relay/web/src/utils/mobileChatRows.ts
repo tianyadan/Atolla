@@ -5,7 +5,8 @@ export function buildMobileChatRows<T extends { message_id: string; role: string
     if (message.role === 'user') lastUser = index
   })
 
-  const rows: ({ kind: 'message'; key: string; message: T } | { kind: 'commands'; key: string; commands: T[]; live: boolean })[] = []
+  type CommandRow = { kind: 'commands'; key: string; commands: T[]; live: boolean }
+  const rows: ({ kind: 'message'; key: string; message: T; precedingCommands?: CommandRow } | CommandRow)[] = []
   for (let index = 0; index < messages.length;) {
     const message = messages[index]
     if (message.role !== 'command') {
@@ -19,7 +20,32 @@ export function buildMobileChatRows<T extends { message_id: string; role: string
       commands.push(messages[index])
       index += 1
     }
-    rows.push({ kind: 'commands', key: `commands-${message.message_id}`, commands, live: busy && first > lastUser })
+    const group: CommandRow = { kind: 'commands', key: `commands-${message.message_id}`, commands, live: busy && first > lastUser }
+    // 命令紧贴对应回复呈现；尚未收到回复时仍显示原位置，避免运行过程消失。
+    if (messages[index]?.role === 'assistant') {
+      const reply = messages[index]
+      rows.push({ kind: 'message', key: reply.message_id, message: reply, precedingCommands: group })
+      index += 1
+    } else {
+      rows.push(group)
+    }
   }
   return rows
+}
+
+/** 手动终止提示归属到它前面的最近一条用户消息，普通失败不提供恢复入口。 */
+export function interruptedUserMessageIds<T extends { message_id: string; role: string | null; content?: string | null }>(messages: T[]): Set<string> {
+  const ids = new Set<string>()
+  let currentUserId = ''
+  for (const message of messages) {
+    if (message.role === 'user') {
+      currentUserId = message.message_id
+      continue
+    }
+    if (currentUserId && message.role === 'assistant' && String(message.content || '').includes('⏹ 已终止本次对话')) {
+      ids.add(currentUserId)
+      currentUserId = ''
+    }
+  }
+  return ids
 }

@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core'
 import { Keyboard } from '@capacitor/keyboard'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   askAgent,
@@ -55,6 +55,7 @@ import {
   compressImageFile,
   fetchCloudChatImageDisplayURL,
   MAX_CHAT_IMAGES,
+  pendingImagesFromAttachments,
   revokePendingImages,
   resolveChatImageDisplayURL,
   type ChatAttachment,
@@ -87,7 +88,7 @@ import { resolveProgressTaskTitle } from '../utils/taskTitle'
 import { canEditPendingImage, replacePendingAnnotation } from '../utils/imageAnnotation'
 import { clampComposerHeight, COMPOSER_MAX_HEIGHT, COMPOSER_MIN_HEIGHT } from '../utils/composerLayout'
 import { newMessageArrivalIds } from '../utils/messageArrival'
-import { buildMobileChatRows } from '../utils/mobileChatRows'
+import { buildMobileChatRows, interruptedUserMessageIds } from '../utils/mobileChatRows'
 import { loadOpeningChatPage } from '../utils/openingChatPage'
 
 
@@ -279,9 +280,11 @@ export function ChatHistoryPage() {
   const [, setTick] = useState(0)
   /** Waiting for AI reply after send / while engine busy on last user turn */
   const [awaitingReply, setAwaitingReply] = useState(false)
-  const [kbdInset, setKbdInset] = useState(0)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [pendingImages, setPendingImages] = useState<PendingImage[]>([])
+  const restoreMessageLockRef = useRef(false)
+  const [restoringMessageId, setRestoringMessageId] = useState('')
+  const [restoredMessageIds, setRestoredMessageIds] = useState<Set<string>>(() => new Set())
   const [composerMenuOpen, setComposerMenuOpen] = useState(false)
   // 关闭时保留短暂挂载期，给浮层完成淡出动画，避免菜单突然消失。
   const [composerMenuMounted, setComposerMenuMounted] = useState(false)
@@ -353,6 +356,46 @@ export function ChatHistoryPage() {
   /** 当前路由数字人；异步 sync/refresh 返回后必须仍匹配，否则会把 A 的消息灌进 B */
   const routeAgentRef = useRef(agentId)
   routeAgentRef.current = agentId
+
+  /** 把手动中断的提问恢复为草稿；不触发发送，历史附件直接复用。 */
+  async function restoreInterruptedMessage(message: PublicMirrorMessage, attachments: ChatAttachment[]) {
+    const messageId = message.message_id
+    if (restoreMessageLockRef.current || restoredMessageIds.has(messageId)) return
+    restoreMessageLockRef.current = true
+    setRestoringMessageId(messageId)
+    const routeAgent = agentId
+    let unlockScheduled = false
+    try {
+      const previewURLs = await Promise.all(attachments.map(async (attachment) => {
+        try {
+          return await resolveChatImageDisplayURL(instanceId, attachment.url)
+        } catch {
+          return attachment.url
+        }
+      }))
+      if (routeAgentRef.current !== routeAgent) return
+      const restoredImages = pendingImagesFromAttachments(attachments, previewURLs, `restore-${messageId}`)
+      const restoredText = String(message.content || '')
+      setQuestion(restoredText)
+      saveChatDraft(instanceId, agentId, restoredText)
+      setPendingImages((current) => {
+        revokePendingImages(current)
+        return restoredImages
+      })
+      setRestoredMessageIds((current) => new Set(current).add(messageId))
+      unlockScheduled = true
+      window.setTimeout(() => {
+        composerInputRef.current?.focus()
+        restoreMessageLockRef.current = false
+        setRestoringMessageId('')
+      }, 420)
+    } finally {
+      if (!unlockScheduled) {
+        restoreMessageLockRef.current = false
+        setRestoringMessageId('')
+      }
+    }
+  }
 
   useEffect(() => {
     if (composerMenuOpen) {
@@ -458,51 +501,58 @@ export function ChatHistoryPage() {
     scrollThreadToBottom('auto')
   }, [messages, loading, awaitingReply])
 
-  /**
-   * 输入框抬到软键盘上方：
-   * - Capacitor 原生：keyboardWillShow 高度最准（全面屏 + resize:none）
-   * - 浏览器：visualViewport 兜底
-   */
+  /** 软键盘出现后缩短整页，而不是只给输入区加底部留白；消息区仍可滚动。 */
   useEffect(() => {
     let cancelled = false
-    let useNative = false
-    const applyInset = (px: number) => {
-      if (cancelled) return
-      const inset = Math.max(0, Math.round(px))
-      setKbdInset(inset)
-      if (inset > 0 && stickToBottomRef.current) {
-        requestAnimationFrame(() => scrollThreadToBottom('auto'))
+    let nativeKeyboardHeight = 0
+    const baseHeight = window.innerHeight
+    const page = threadRef.current?.closest<HTMLElement>('.page.page-fill')
+    const vv = window.visualViewport
+    const updateViewport = () => {
+      if (cancelled || !page) return
+      // resize:none 下原生键盘覆盖 WebView；部分 iOS/浏览器仍会缩小 visualViewport。
+      // 两者取可见高度较小值，避免把键盘高度重复叠加到输入框上。
+      const visibleHeight = vv ? vv.height + vv.offsetTop : window.innerHeight
+      const viewportReduced = baseHeight - visibleHeight > 100
+      const nativeHeight = nativeKeyboardHeight > 0 ? baseHeight - nativeKeyboardHeight : baseHeight
+      const available = Math.min(viewportReduced ? visibleHeight : baseHeight, nativeHeight)
+      const keyboardOpen = nativeKeyboardHeight > 0 || viewportReduced
+      if (keyboardOpen) {
+        page.style.setProperty('--chat-viewport-height', `${Math.max(200, Math.round(available))}px`)
+      } else {
+        page.style.removeProperty('--chat-viewport-height')
+      }
+      page.classList.toggle('keyboard-open', keyboardOpen)
+      if (keyboardOpen && stickToBottomRef.current) {
+        requestAnimationFrame(() => {
+          if (!cancelled) scrollThreadToBottom('auto')
+        })
       }
     }
-
     const handles: { remove: () => void }[] = []
-
     if (Capacitor.isNativePlatform()) {
-      useNative = true
       void Keyboard.addListener('keyboardWillShow', (info) => {
-        applyInset(info.keyboardHeight)
-      }).then((h) => handles.push(h))
+        nativeKeyboardHeight = info.keyboardHeight
+        updateViewport()
+      }).then((h) => { if (cancelled) h.remove(); else handles.push(h) })
       void Keyboard.addListener('keyboardWillHide', () => {
-        applyInset(0)
-      }).then((h) => handles.push(h))
+        nativeKeyboardHeight = 0
+        updateViewport()
+      }).then((h) => { if (cancelled) h.remove(); else handles.push(h) })
     }
-
-    const vv = window.visualViewport
-    const onVv = () => {
-      if (useNative || !vv) return
-      applyInset(Math.max(0, window.innerHeight - vv.height - vv.offsetTop))
-    }
-    if (!useNative) {
-      vv?.addEventListener('resize', onVv)
-      vv?.addEventListener('scroll', onVv)
-      onVv()
-    }
+    vv?.addEventListener('resize', updateViewport)
+    vv?.addEventListener('scroll', updateViewport)
+    window.addEventListener('resize', updateViewport)
+    updateViewport()
 
     return () => {
       cancelled = true
       handles.forEach((h) => h.remove())
-      vv?.removeEventListener('resize', onVv)
-      vv?.removeEventListener('scroll', onVv)
+      vv?.removeEventListener('resize', updateViewport)
+      vv?.removeEventListener('scroll', updateViewport)
+      window.removeEventListener('resize', updateViewport)
+      page?.style.removeProperty('--chat-viewport-height')
+      page?.classList.remove('keyboard-open')
     }
   }, [])
 
@@ -776,6 +826,7 @@ export function ChatHistoryPage() {
   const approveAllOn = agentAutoApproveAll(agent?.payload)
   const busy = agentBusy(agent?.status) || awaitingReply
   const displayRows = useMemo(() => buildMobileChatRows(messages, busy), [messages, busy])
+  const interruptedMessageIds = useMemo(() => interruptedUserMessageIds(messages), [messages])
   const pendingPerm = permQueue[0] ?? null
   const pendingMore = Math.max(0, permQueue.length - 1)
 
@@ -897,6 +948,7 @@ export function ChatHistoryPage() {
         prev.map((p) => (p.localId === it.localId ? { ...p, uploading: true, error: '' } : p)),
       )
       try {
+        if (!it.file) throw new Error('待发送图片缺少本地文件')
         const blob = await compressImageFile(it.file)
         const b64 = await blobToBase64(blob)
         const name = (it.file.name || 'mobile.jpg').replace(/\.[^.]+$/, '') + '.jpg'
@@ -940,13 +992,12 @@ export function ChatHistoryPage() {
     mode?: AskMode,
     uploadingMessageId?: string,
   ) {
-    const displayQ = q || (atts.length ? '请查看图片' : '')
     const optimisticId = uploadingMessageId || `local-${Date.now()}`
     const optimistic: LocalBubble = {
       message_id: optimisticId,
       agent_id: forAgent,
       role: 'user',
-      content: displayQ,
+      content: q,
       payload: atts.length ? { attachments: atts } : {},
       created_at: Date.now(),
       synced_at: Date.now(),
@@ -1233,6 +1284,31 @@ export function ChatHistoryPage() {
   const title = agent?.display_name || agentId || '对话'
   const jellyColor = resolveMirrorJellyColor(agent)
   const ctxUsage = agentContextUsage(agent?.payload)
+  const renderCommandProcess = (group: { key: string; commands: PublicMirrorMessage[]; live: boolean }, actions?: ReactNode) => (
+    <CommandProcess key={group.key} count={group.commands.length} live={group.live} actions={actions}>
+      {group.commands.map((command) => {
+        const parsed = parseCommandMessage(command.content, command.payload)
+        return (
+          <article
+            key={command.message_id}
+            className={`chat-bubble bubble-special bubble-command role-command${arrivingIdsRef.current.has(command.message_id) ? ' bubble-arriving' : ''}`}
+            style={arrivingIdsRef.current.has(command.message_id) ? { animationDelay: `${arrivingIdsRef.current.get(command.message_id)! * 45}ms` } : undefined}
+            onAnimationEnd={(event) => {
+              if (event.target === event.currentTarget && event.animationName === 'chat-bubble-arrive') {
+                arrivingIdsRef.current.delete(command.message_id)
+              }
+            }}
+          >
+            <header>
+              <span>{parsed.decision === 'deny' ? '已拒绝命令' : '已执行命令'}</span>
+              {parsed.by ? <span className="cmd-by">{byLabel(parsed.by)}</span> : null}
+            </header>
+            <CmdBlock content={command.content} payload={command.payload} />
+          </article>
+        )
+      })}
+    </CommandProcess>
+  )
   return (
     <PageShell
       title={title}
@@ -1247,7 +1323,7 @@ export function ChatHistoryPage() {
         />
       }
     >
-      <div className="chat-layout" style={{ ['--kbd-inset' as string]: `${kbdInset}px` }}>
+      <div className="chat-layout">
         {taskPlanOn || error ? (
           <div className="chat-sticky-top chat-status-strip">
             {taskPlanOn ? (
@@ -1289,31 +1365,7 @@ export function ChatHistoryPage() {
           ) : null}
           {displayRows.map((row) => {
             if (row.kind === 'commands') {
-              return (
-                <CommandProcess key={row.key} count={row.commands.length} live={row.live}>
-                  {row.commands.map((command) => {
-                    const parsed = parseCommandMessage(command.content, command.payload)
-                    return (
-                      <article
-                        key={command.message_id}
-                        className={`chat-bubble bubble-special bubble-command role-command${arrivingIdsRef.current.has(command.message_id) ? ' bubble-arriving' : ''}`}
-                        style={arrivingIdsRef.current.has(command.message_id) ? { animationDelay: `${arrivingIdsRef.current.get(command.message_id)! * 45}ms` } : undefined}
-                        onAnimationEnd={(event) => {
-                          if (event.target === event.currentTarget && event.animationName === 'chat-bubble-arrive') {
-                            arrivingIdsRef.current.delete(command.message_id)
-                          }
-                        }}
-                      >
-                        <header>
-                          <span>{parsed.decision === 'deny' ? '已拒绝命令' : '已执行命令'}</span>
-                          {parsed.by ? <span className="cmd-by">{byLabel(parsed.by)}</span> : null}
-                        </header>
-                        <CmdBlock content={command.content} payload={command.payload} />
-                      </article>
-                    )
-                  })}
-                </CommandProcess>
-              )
+              return renderCommandProcess(row)
             }
             const m = row.message
             const role = m.role ?? 'unknown'
@@ -1347,12 +1399,50 @@ export function ChatHistoryPage() {
                           ? `引用 · ${String(m.payload?.callee_name || '同事')}`
                           : isInvokeDivider
                             ? '调用记录'
-                            : role || '消息'
+                          : role || '消息'
+
+            const copyAction = isAssistant ? (
+              <button
+                type="button"
+                className={`bubble-copy${copiedId === m.message_id ? ' is-copied' : ''}`}
+                aria-label={copiedId === m.message_id ? '已复制' : '复制消息'}
+                title={copiedId === m.message_id ? '已复制' : '复制消息'}
+                onClick={() => void onCopyMessage(m.message_id, m.content || '')}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="8" y="8" width="12" height="12" rx="2" />
+                  <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+                </svg>
+              </button>
+            ) : null
 
             return (
               <div key={m.message_id} className={`chat-message-group${isUser ? ' is-user' : ''}`}>
+              {isAssistant ? (
+                <div className="chat-agent-row">
+                  <JellyAvatar className="bubble-agent-avatar" color={jellyColor} size={22} state="idle" />
+                  <div className="chat-agent-content">
+                    <div className="bubble-agent-head">
+                      <span className="bubble-agent-name">{label}</span>
+                    </div>
+                    <article
+                      className={`chat-bubble role-${role} bubble-assistant${m.failed ? ' failed' : ''}${arrivingIdsRef.current.has(m.message_id) ? ' bubble-arriving' : ''}`}
+                      style={arrivingIdsRef.current.has(m.message_id) ? { animationDelay: `${arrivingIdsRef.current.get(m.message_id)! * 45}ms` } : undefined}
+                      onAnimationEnd={(event) => {
+                        if (event.target === event.currentTarget && event.animationName === 'chat-bubble-arrive') arrivingIdsRef.current.delete(m.message_id)
+                      }}
+                    >
+                      <MarkdownBody content={m.content || ''} />
+                    </article>
+                    {/* 回复操作与命令审计入口共用一行，展开内容仍留在下方。 */}
+                    {row.precedingCommands
+                      ? renderCommandProcess(row.precedingCommands, copyAction)
+                      : <div className="chat-message-actions">{copyAction}</div>}
+                  </div>
+                </div>
+              ) : (
               <article
-                className={`chat-bubble role-${role}${isUser ? ' bubble-user' : ''}${isAssistant ? ' bubble-assistant' : ''}${isSpecial ? ' bubble-special' : ''}${isCommand ? ' bubble-command' : ''}${m.failed ? ' failed' : ''}${m.pending ? ' pending' : ''}${m.queued ? ' queued' : ''}${arrivingIdsRef.current.has(m.message_id) ? ' bubble-arriving' : ''}`}
+                className={`chat-bubble role-${role}${isUser ? ' bubble-user' : ''}${isSpecial ? ' bubble-special' : ''}${isCommand ? ' bubble-command' : ''}${m.failed ? ' failed' : ''}${m.pending ? ' pending' : ''}${m.queued ? ' queued' : ''}${arrivingIdsRef.current.has(m.message_id) ? ' bubble-arriving' : ''}`}
                 style={arrivingIdsRef.current.has(m.message_id) ? { animationDelay: `${arrivingIdsRef.current.get(m.message_id)! * 45}ms` } : undefined}
                 onAnimationEnd={(event) => {
                   if (event.target === event.currentTarget && event.animationName === 'chat-bubble-arrive') {
@@ -1360,39 +1450,16 @@ export function ChatHistoryPage() {
                   }
                 }}
               >
-                <header className={isAssistant ? 'bubble-agent-head' : undefined}>
-                  {isAssistant ? (
-                    <>
-                      <JellyAvatar
-                        className="bubble-agent-avatar"
-                        color={jellyColor}
-                        size={22}
-                        state="idle"
-                      />
-                      <span className="bubble-agent-name">{label}</span>
-                      <button
-                        type="button"
-                        className="bubble-copy"
-                        onClick={() => void onCopyMessage(m.message_id, m.content || '')}
-                      >
-                        {copiedId === m.message_id ? '已复制' : '复制'}
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <span>{label}</span>
-                      {isCommand && cmd?.by ? (
-                        <span className="cmd-by">{byLabel(cmd.by)}</span>
-                      ) : null}
-                      {m.failed
-                        ? ` · ${t('chat.sendFailed')}`
-                        : m.pending
-                          ? ` · ${t('chat.sending')}`
-                          : m.queued
-                            ? ` · ${t('tq.queuedLabel')}`
-                            : ''}
-                    </>
-                  )}
+                <header>
+                  <span>{label}</span>
+                  {isCommand && cmd?.by ? <span className="cmd-by">{byLabel(cmd.by)}</span> : null}
+                  {m.failed
+                    ? ` · ${t('chat.sendFailed')}`
+                    : m.pending
+                      ? ` · ${t('chat.sending')}`
+                      : m.queued
+                        ? ` · ${t('tq.queuedLabel')}`
+                        : ''}
                 </header>
                 {isCommand ? (
                   <CmdBlock content={m.content} payload={m.payload} />
@@ -1412,14 +1479,28 @@ export function ChatHistoryPage() {
                     <summary>{String(m.payload?.callee_name || '同事')} 的结果</summary>
                     <MarkdownBody content={m.content || ''} />
                   </details>
-                ) : isAssistant ? (
-                  <MarkdownBody content={m.content || ''} />
                 ) : (
                   <p className="bubble-plain">{m.content || ''}</p>
                 )}
               </article>
+              )}
               {imageAttachments.length ? (
                 <ChatImageGallery instanceId={instanceId} images={imageAttachments} onOpen={openImageGallery} />
+              ) : null}
+              {isUser && interruptedMessageIds.has(m.message_id) ? (
+                <button
+                  type="button"
+                  className="chat-restore-draft"
+                  disabled={!!restoringMessageId || restoredMessageIds.has(m.message_id)}
+                  aria-label={restoredMessageIds.has(m.message_id) ? '已恢复到输入框' : '恢复到输入框'}
+                  title={restoredMessageIds.has(m.message_id) ? '已恢复到输入框' : '恢复到输入框'}
+                  onClick={() => void restoreInterruptedMessage(m, imageAttachments)}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M9 7H5V3" />
+                    <path d="M5.6 7.3A8 8 0 1 1 4.2 15" />
+                  </svg>
+                </button>
               ) : null}
               </div>
             )
@@ -1785,7 +1866,7 @@ export function ChatHistoryPage() {
 
       {annotationTargetId ? (() => {
         const item = pendingImages.find((pending) => pending.localId === annotationTargetId)
-        if (!item) return null
+        if (!item?.file) return null
         return <ImageAnnotationEditor sourceFile={item.file} sourceUrl={item.previewUrl} onCancel={() => setAnnotationTargetId('')} onSave={saveAnnotatedImage} onError={setError} />
       })() : null}
 

@@ -10,7 +10,7 @@ import {
 
 type Tool = 'select' | 'draw' | 'text' | 'arrow'
 type SaveResult = { file: File; previewUrl: string }
-type TextDraft = { x: number; y: number; value: string }
+type TextDraft = { x: number; y: number; value: string; fontSize: number; editing: boolean }
 type Point = { x: number; y: number }
 type CallbackHandlers = Pick<Props, 'onCancel' | 'onSave' | 'onError'>
 
@@ -78,6 +78,10 @@ export function ImageAnnotationEditor({ sourceFile, sourceUrl, onCancel, onSave,
   const [dirty, setDirty] = useState(false)
   const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false })
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null)
+  const textTargetRef = useRef<import('fabric').Textbox | null>(null)
+  const [selectedText, setSelectedText] = useState(false)
+  const [textSize, setTextSize] = useState(64)
+  const textSizeRef = useRef(64)
   const textInputRef = useRef<HTMLTextAreaElement | null>(null)
 
   useEffect(() => { callbacksRef.current = { onCancel, onSave, onError } }, [onCancel, onError, onSave])
@@ -102,6 +106,7 @@ export function ImageAnnotationEditor({ sourceFile, sourceUrl, onCancel, onSave,
     canvas.selection = next === 'select'
     canvas.forEachObject((object) => object.set({ selectable: next === 'select', evented: next === 'select' }))
     canvas.discardActiveObject()
+    setSelectedText(false)
     canvas.defaultCursor = next === 'text' ? 'text' : next === 'select' ? 'default' : 'crosshair'
     canvas.requestRenderAll()
   }, [])
@@ -137,6 +142,7 @@ export function ImageAnnotationEditor({ sourceFile, sourceUrl, onCancel, onSave,
     if (!canvas || selected.length === 0) return
     selected.forEach((object) => canvas.remove(object))
     canvas.discardActiveObject()
+    setSelectedText(false)
     canvas.requestRenderAll()
     setDirty(true)
     snapshot()
@@ -182,6 +188,8 @@ export function ImageAnnotationEditor({ sourceFile, sourceUrl, onCancel, onSave,
         fabricRef.current = fabric
         const background = await fabric.FabricImage.fromURL(sourceUrl)
         const size = fitAnnotationSize(background.width, background.height)
+        textSizeRef.current = Math.max(32, Math.min(120, Math.round(size.width / 18)))
+        setTextSize(textSizeRef.current)
         const canvas = new fabric.Canvas(element, {
           width: size.width,
           height: size.height,
@@ -210,11 +218,16 @@ export function ImageAnnotationEditor({ sourceFile, sourceUrl, onCancel, onSave,
         const changed = () => { if (!restoringRef.current) { setDirty(true); snapshot() } }
         canvas.on('path:created', changed)
         canvas.on('object:modified', changed)
+        const selectionChanged = () => setSelectedText(canvas.getActiveObject() instanceof fabric.Textbox)
+        canvas.on('selection:created', selectionChanged)
+        canvas.on('selection:updated', selectionChanged)
+        canvas.on('selection:cleared', selectionChanged)
         canvas.on('mouse:down', (event) => {
           if (pointersRef.current.size > 1) return
           const point = canvas.getScenePoint(event.e)
           if (toolRef.current === 'text') {
-            setTextDraft({ x: point.x, y: point.y, value: '' })
+            textTargetRef.current = null
+            setTextDraft({ x: point.x, y: point.y, value: '', fontSize: textSizeRef.current, editing: false })
             return
           }
           if (toolRef.current !== 'arrow') return
@@ -312,16 +325,43 @@ export function ImageAnnotationEditor({ sourceFile, sourceUrl, onCancel, onSave,
     if (textDraft) requestAnimationFrame(() => textInputRef.current?.focus())
   }, [textDraft])
 
+  const editSelectedText = () => {
+    const object = canvasRef.current?.getActiveObject()
+    if (!object || !(object instanceof fabricRef.current!.Textbox)) return
+    textTargetRef.current = object
+    setTextDraft({ x: object.left, y: object.top, value: object.text || '', fontSize: object.fontSize || textSizeRef.current, editing: true })
+  }
+
+  const deleteDraftText = () => {
+    const canvas = canvasRef.current
+    if (canvas && textTargetRef.current) {
+      canvas.remove(textTargetRef.current)
+      canvas.discardActiveObject()
+      canvas.requestRenderAll()
+      setSelectedText(false)
+      setDirty(true)
+      snapshot()
+    }
+    textTargetRef.current = null
+    setTextDraft(null)
+  }
+
   const addText = () => {
     const value = textDraft?.value.trim() || ''
     const canvas = canvasRef.current
     const fabric = fabricRef.current
     if (value && textDraft && canvas && fabric) {
-      canvas.add(new fabric.Textbox(value, { left: textDraft.x, top: textDraft.y, width: Math.min(500, canvas.width * 0.7), fontSize: Math.max(22, Math.round(canvas.width / 42)), fontFamily: '-apple-system, BlinkMacSystemFont, sans-serif', fontWeight: 600, fill: colorRef.current, selectable: false, evented: false }))
+      if (textTargetRef.current) {
+        textTargetRef.current.set({ text: value, fontSize: textDraft.fontSize })
+        textTargetRef.current.setCoords()
+      } else {
+        canvas.add(new fabric.Textbox(value, { left: textDraft.x, top: textDraft.y, width: Math.min(500, canvas.width * 0.8), fontSize: textDraft.fontSize, fontFamily: '-apple-system, BlinkMacSystemFont, sans-serif', fontWeight: 600, fill: colorRef.current, selectable: toolRef.current === 'select', evented: toolRef.current === 'select' }))
+      }
       canvas.requestRenderAll()
       setDirty(true)
       snapshot()
     }
+    textTargetRef.current = null
     setTextDraft(null)
   }
 
@@ -361,6 +401,7 @@ export function ImageAnnotationEditor({ sourceFile, sourceUrl, onCancel, onSave,
         <ToolButton name="select" label="选择" active={tool === 'select'} onClick={() => setTool('select')} />
         <ToolButton name="draw" label="画笔" active={tool === 'draw'} onClick={() => setTool('draw')} />
         <ToolButton name="text" label="文字" active={tool === 'text'} onClick={() => setTool('text')} />
+        <ToolButton name="text" label="编辑文字" disabled={!selectedText} onClick={editSelectedText} />
         <ToolButton name="arrow" label="箭头" active={tool === 'arrow'} onClick={() => setTool('arrow')} />
         <span className="annotation-separator" />
         <div className="annotation-colors" aria-label="标注颜色">
@@ -369,18 +410,20 @@ export function ImageAnnotationEditor({ sourceFile, sourceUrl, onCancel, onSave,
         <select className="annotation-width" value={strokeWidth} aria-label="线条粗细" onChange={(event) => { const value = Number(event.target.value); widthRef.current = value; setStrokeWidth(value); applyBrush() }}>
           {WIDTHS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
+        <label className="annotation-text-size">字号 <input type="range" min="16" max="180" step="2" value={textSize} onChange={(event) => { textSizeRef.current = Number(event.target.value); setTextSize(textSizeRef.current) }} /><output>{textSize}</output></label>
         <span className="annotation-separator" />
         <ToolButton name="undo" label="撤销" disabled={!historyState.canUndo} onClick={undo} />
         <ToolButton name="redo" label="重做" disabled={!historyState.canRedo} onClick={redo} />
-        <ToolButton name="delete" label="删除" onClick={removeSelected} />
+        <ToolButton name="delete" label="删除" disabled={tool !== 'select'} onClick={removeSelected} />
         <ToolButton name="fit" label="适合屏幕" onClick={() => { const canvas = canvasRef.current; if (canvas) { canvas.setViewportTransform([1, 0, 0, 1, 0, 0]); canvas.requestRenderAll() } }} />
       </div>
       {textDraft ? (
-        <div className="annotation-text-sheet" role="dialog" aria-label="添加文字">
+        <div className="annotation-text-sheet" role="dialog" aria-label={textDraft.editing ? '编辑文字' : '添加文字'}>
           <form onSubmit={(event) => { event.preventDefault(); addText() }}>
-            <label htmlFor="mobile-annotation-text">添加文字</label>
+            <label htmlFor="mobile-annotation-text">{textDraft.editing ? '编辑文字' : '添加文字'}</label>
             <textarea id="mobile-annotation-text" ref={textInputRef} value={textDraft.value} rows={3} maxLength={300} onChange={(event) => setTextDraft((draft) => draft ? { ...draft, value: event.target.value } : null)} />
-            <div><button type="button" className="ghost" onClick={() => setTextDraft(null)}>取消</button><button type="submit" disabled={!textDraft.value.trim()}>添加</button></div>
+            <label className="annotation-text-size">字号 <input type="range" min="16" max="180" step="2" value={textDraft.fontSize} onChange={(event) => setTextDraft((draft) => draft ? { ...draft, fontSize: Number(event.target.value) } : null)} /><output>{textDraft.fontSize}</output></label>
+            <div>{textDraft.editing ? <button type="button" className="ghost" onClick={deleteDraftText}>删除文字</button> : null}<button type="button" className="ghost" onClick={() => { textTargetRef.current = null; setTextDraft(null) }}>取消</button><button type="submit" disabled={!textDraft.value.trim()}>{textDraft.editing ? '完成' : '添加'}</button></div>
           </form>
         </div>
       ) : null}

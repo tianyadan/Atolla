@@ -14,10 +14,34 @@ export type ChatAttachment = {
 export type PendingImage = {
   localId: string
   previewUrl: string
-  file: File
+  /** 历史附件已经上传，不需要再次持有本地 File。 */
+  file?: File
   uploading: boolean
   error: string
   uploaded: ChatAttachment | null
+}
+
+/** 将历史附件恢复成待发送项，预览 URL 可由调用方提前解析为 WebView 可访问地址。 */
+export function pendingImagesFromAttachments(
+  attachments: ChatAttachment[],
+  previewURLs: string[],
+  keyPrefix = 'restore',
+): PendingImage[] {
+  const seen = new Set<string>()
+  const out: PendingImage[] = []
+  attachments.forEach((attachment, index) => {
+    const identity = attachment.id || attachment.url
+    if (!identity || seen.has(identity) || out.length >= MAX_CHAT_IMAGES) return
+    seen.add(identity)
+    out.push({
+      localId: `${keyPrefix}-${index}-${identity}`,
+      previewUrl: previewURLs[index] || attachment.url,
+      uploading: false,
+      error: '',
+      uploaded: attachment,
+    })
+  })
+  return out
 }
 
 /** Compress image via canvas to JPEG blob */

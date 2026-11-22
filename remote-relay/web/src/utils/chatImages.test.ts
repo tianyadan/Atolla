@@ -8,7 +8,7 @@ vi.mock('./lanConnection', () => ({
 }))
 
 import { fetchCloudChatImage } from '../api'
-import { resolveChatImageDisplayURL } from './chatImages'
+import { pendingImagesFromAttachments, resolveChatImageDisplayURL } from './chatImages'
 
 describe('chat image display URL', () => {
   beforeEach(() => vi.resetAllMocks())
@@ -25,5 +25,19 @@ describe('chat image display URL', () => {
       .toBe('https://example.com/image.jpg')
     vi.mocked(fetchCloudChatImage).mockResolvedValue({ data_base64: '', mime: 'text/html' })
     await expect(resolveChatImageDisplayURL('mac-1', '/api/chat-images/abc123.jpg')).rejects.toThrow('图片数据无效')
+  })
+})
+
+describe('pendingImagesFromAttachments', () => {
+  it('restores uploaded attachments without a local file and removes duplicates', () => {
+    const items = pendingImagesFromAttachments([
+      { id: 'one', url: '/one.jpg', mime: 'image/jpeg', name: 'one.jpg' },
+      { id: 'one', url: '/duplicate.jpg', mime: 'image/jpeg', name: '' },
+      { id: '', url: '/two.png', mime: 'image/png', name: 'two.png' },
+    ], ['data:first', 'data:duplicate', 'data:second'], 'turn-1')
+    expect(items).toHaveLength(2)
+    expect(items[0]).toMatchObject({ previewUrl: 'data:first', uploaded: { id: 'one' } })
+    expect(items[1]).toMatchObject({ previewUrl: 'data:second', uploaded: { url: '/two.png' } })
+    expect(items[0].file).toBeUndefined()
   })
 })

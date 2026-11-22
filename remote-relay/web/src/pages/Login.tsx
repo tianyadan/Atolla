@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core'
-import { useEffect, useState, type FormEvent } from 'react'
+import { Keyboard } from '@capacitor/keyboard'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { clearToken, getToken, hasUnlockToken, login } from '../api'
 import { scanNativeLanPairingQRCode } from '../nativeCredentials'
@@ -7,6 +8,7 @@ import { GlobeIcon, ScanLineIcon } from '../components/ConnectionEntryIcons'
 import { getApiBase, setApiBase } from '../utils/apiBase'
 import { hasAuthenticatedConnection, hasLanInstanceAccess, startLanConnectionSession } from '../utils/connectionSession'
 import { checkLanConnection, completeLanPairing } from '../utils/lanConnection'
+import { loginVisibleHeight } from '../utils/loginViewport'
 import {
   loadPendingDeepLink,
   navigateToDeepLinkChat,
@@ -33,6 +35,7 @@ function resumeAfterAuth(navigate: ReturnType<typeof useNavigate>): void {
 export function LoginPage() {
   const navigate = useNavigate()
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [connectionMode, setConnectionMode] = useState<'choose' | 'remote'>('choose')
@@ -40,10 +43,60 @@ export function LoginPage() {
   const native = Capacitor.isNativePlatform()
   const [apiBaseDraft, setApiBaseDraft] = useState(() => getApiBase())
   const authed = hasAuthenticatedConnection(getToken())
+  const homeRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (authed) resumeAfterAuth(navigate)
   }, [authed, navigate])
+
+  useEffect(() => {
+    if (connectionMode !== 'remote') return
+    const home = homeRef.current
+    if (!home) return
+    let cancelled = false
+    let nativeKeyboardHeight = 0
+    const baseHeight = window.innerHeight
+    const viewport = window.visualViewport
+    const updateViewport = () => {
+      if (cancelled) return
+      const visualHeight = viewport ? viewport.height + viewport.offsetTop : window.innerHeight
+      const keyboardOpen = nativeKeyboardHeight > 0 || baseHeight - visualHeight > 100
+      home.classList.toggle('login-keyboard-open', keyboardOpen)
+      if (keyboardOpen) {
+        home.style.setProperty('--login-viewport-height', `${loginVisibleHeight(baseHeight, visualHeight, nativeKeyboardHeight)}px`)
+        requestAnimationFrame(() => {
+          if (!cancelled && document.activeElement instanceof HTMLInputElement) {
+            document.activeElement.scrollIntoView({ block: 'center' })
+          }
+        })
+      } else {
+        home.style.removeProperty('--login-viewport-height')
+      }
+    }
+    const handles: { remove: () => void }[] = []
+    if (native) {
+      void Keyboard.addListener('keyboardWillShow', (info) => {
+        nativeKeyboardHeight = info.keyboardHeight
+        updateViewport()
+      }).then((handle) => { if (cancelled) handle.remove(); else handles.push(handle) })
+      void Keyboard.addListener('keyboardWillHide', () => {
+        nativeKeyboardHeight = 0
+        updateViewport()
+      }).then((handle) => { if (cancelled) handle.remove(); else handles.push(handle) })
+    }
+    viewport?.addEventListener('resize', updateViewport)
+    viewport?.addEventListener('scroll', updateViewport)
+    window.addEventListener('resize', updateViewport)
+    return () => {
+      cancelled = true
+      handles.forEach((handle) => handle.remove())
+      viewport?.removeEventListener('resize', updateViewport)
+      viewport?.removeEventListener('scroll', updateViewport)
+      window.removeEventListener('resize', updateViewport)
+      home.classList.remove('login-keyboard-open')
+      home.style.removeProperty('--login-viewport-height')
+    }
+  }, [connectionMode, native])
 
   /** Submit site password */
   async function onSubmit(e: FormEvent) {
@@ -110,17 +163,13 @@ export function LoginPage() {
   if (authed) return null
 
   return (
-    <div className="page page-center login-home">
+    <div className="page page-center login-home" ref={homeRef}>
       <div className="login-brand">
-        {/* 暗色登录页用白色透明水母，无圆角底框 */}
-        <img
-          className="login-logo"
-          src="/brand-jellyfish-white.png"
-          alt=""
-          width={88}
-          height={88}
-          draggable={false}
-        />
+        {/* 浅色用黑水母、深色用白水母，避免浅底上的白图不可见。 */}
+        <picture className="login-logo-picture">
+          <img className="login-logo login-logo-light" src="/brand-jellyfish.png" alt="" width={88} height={88} draggable={false} />
+          <img className="login-logo login-logo-dark" src="/brand-jellyfish-white.png" alt="" width={88} height={88} draggable={false} />
+        </picture>
         <h1 className="login-product">Atolla</h1>
         <p className="login-tagline">Remote Relay</p>
       </div>
@@ -172,16 +221,26 @@ export function LoginPage() {
             />
           </label>
         }
-        <label className="field">
-          <span>Site password</span>
-          <input
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="••••••••"
-          />
-        </label>
+        <div className="field">
+          <label htmlFor="login-site-password">Site password</label>
+          <div className="login-password-wrap">
+            <input
+              id="login-site-password"
+              type={showPassword ? 'text' : 'password'}
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+            />
+            <button
+              type="button"
+              className="login-password-toggle"
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              aria-pressed={showPassword}
+              onClick={() => setShowPassword((current) => !current)}
+            >{showPassword ? '隐藏' : '显示'}</button>
+          </div>
+        </div>
         {error ? <p className="error">{error}</p> : null}
         <button
           type="submit"
