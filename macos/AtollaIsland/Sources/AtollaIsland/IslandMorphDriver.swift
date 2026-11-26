@@ -63,15 +63,15 @@ final class IslandMorphDriver: ObservableObject {
 
   // MARK: 可调参数（略拉长以增加插值帧，曲线更细）
 
-  var expandDuration: CFTimeInterval = 0.28
-  var collapseDuration: CFTimeInterval = 0.255
-  var contentRevealDelay: CFTimeInterval = 0.07
-  var contentRevealSpan: CFTimeInterval = 0.14
-  var contentOutDuration: CFTimeInterval = 0.04
-  var shapeCollapseDelay: CFTimeInterval = 0.05
+  var expandDuration: CFTimeInterval = 0.55
+  var collapseDuration: CFTimeInterval = 0.40
+  var contentRevealDelay: CFTimeInterval = 0.12
+  var contentRevealSpan: CFTimeInterval = 0.32
+  var contentOutDuration: CFTimeInterval = 0.12
+  var shapeCollapseDelay: CFTimeInterval = 0.10
 
   /// 副岛合并总时长（随后无缝接 expand）
-  var mergeDuration: CFTimeInterval = 0.26
+  var mergeDuration: CFTimeInterval = 0.30
   /// 吸收瞬间右缘最大拉伸
   var absorbStretchPeak: CGFloat = 12
   /// 副岛向左移动的总行程（gap + 半径 + 吞入）
@@ -376,8 +376,13 @@ final class IslandMorphDriver: ObservableObject {
 
   private func applyExpand(t: CFTimeInterval) {
     let u = CGFloat(min(1, max(0, t / expandDuration)))
-    width = fromW + (toW - fromW) * expandWidthFactor(u)
-    height = fromH + (toH - fromH) * expandHeightFactor(u)
+    // 与官网灵动岛同一条过冲曲线；高度只滞后 30ms，避免原来「先横后纵」在布局锁定时被放大。
+    let w = cubicBezier(u, 0.34, 1.28, 0.50, 1.0)
+    let heightDelay: CFTimeInterval = 0.03
+    let hu = CGFloat(min(1, max(0, (t - heightDelay) / max(0.001, expandDuration - heightDelay))))
+    let h = t <= heightDelay ? 0 : cubicBezier(hu, 0.34, 1.28, 0.50, 1.0)
+    width = fromW + (toW - fromW) * w
+    height = fromH + (toH - fromH) * h
     // 与容器同步的外形进度（圆角跟这个走，不是最后一刻切换）
     expandProgress = lerp(fromExpand, 1, smootherstep(u))
 
@@ -404,20 +409,19 @@ final class IslandMorphDriver: ObservableObject {
     return 1
   }
 
-  /// 宽度：前段快速铺开，中段到位，末段极轻 settle（幅度压低，避免高刷下抖）
-  private func expandWidthFactor(_ u: CGFloat) -> CGFloat {
-    if u <= 0.22 { return lerp(0, 0.68, smootherstep(u / 0.22)) }
-    if u <= 0.72 { return lerp(0.68, 1.0, smootherstep((u - 0.22) / 0.50)) }
-    let s = (u - 0.72) / 0.28
-    return 1.0 + 0.0035 * exp(-5 * s) * sin(s * .pi * 2.5)
-  }
-
-  /// 高度：略滞后于宽度，形成「先横后纵」系统感
-  private func expandHeightFactor(_ u: CGFloat) -> CGFloat {
-    if u <= 0.22 { return lerp(0, 0.08, smootherstep(u / 0.22)) }
-    if u <= 0.72 { return lerp(0.08, 0.988, smootherstep((u - 0.22) / 0.50)) }
-    let s = (u - 0.72) / 0.28
-    return lerp(0.988, 1.0, smootherstep(s)) + 0.004 * exp(-5.5 * s) * sin(s * .pi * 2.5)
+  /// CSS cubic-bezier，y 允许超过 1 以做出弹簧过冲。
+  private func cubicBezier(_ t: CGFloat, _ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat) -> CGFloat {
+    let u = min(1, max(0, t))
+    var s = u
+    for _ in 0..<8 {
+      let inv = 1 - s
+      let x = 3 * inv * inv * s * x1 + 3 * inv * s * s * x2 + s * s * s
+      let dx = 3 * inv * inv * x1 + 6 * inv * s * (x2 - x1) + 3 * s * s * (1 - x2)
+      if abs(dx) < 1e-6 { break }
+      s = min(1, max(0, s - (x - u) / dx))
+    }
+    let inv = 1 - s
+    return 3 * inv * inv * s * y1 + 3 * inv * s * s * y2 + s * s * s
   }
 
   // MARK: Collapse
@@ -438,15 +442,11 @@ final class IslandMorphDriver: ObservableObject {
     }
     let shapeDur = max(0.14, collapseDuration - shapeCollapseDelay)
     let u = CGFloat(min(1, max(0, (t - shapeCollapseDelay) / shapeDur)))
-    let hProgress = smootherstep(min(1, u / 0.92))
-    let wProgress: CGFloat
-    if u <= 0.12 {
-      wProgress = smootherstep(u / 0.12) * 0.16
-    } else {
-      wProgress = lerp(0.16, 1.0, smootherstep((u - 0.12) / 0.88))
-    }
-    width = fromW + (toW - fromW) * wProgress
-    height = fromH + (toH - fromH) * hProgress
+    let progress = cubicBezier(u, 0.30, 0.90, 0.30, 1.0)
+    // 高度略快于宽度收拢，但不再把宽度前 12% 压在 16%。
+    let h = cubicBezier(min(1, u / 0.96), 0.30, 0.90, 0.30, 1.0)
+    width = fromW + (toW - fromW) * progress
+    height = fromH + (toH - fromH) * h
     // 四角连续趋同回胶囊（与尺寸同步，禁止最后一帧硬切）
     expandProgress = fromExpand * (1 - smootherstep(u))
   }

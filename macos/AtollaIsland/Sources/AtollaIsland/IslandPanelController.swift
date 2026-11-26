@@ -157,18 +157,7 @@ final class IslandPanelController {
 
   private func syncSize(force: Bool) {
     let morph = model.morph
-    // 收起态统一宽度（与有活动时一致），不再因「无角标」换成更宽的整段刘海
-    let collapsedChrome = morph.phase == .collapsed || morph.phase == .merging || morph.contentProgress < 0.35
-    let stretch = (morph.phase == .merging) ? morph.mainRightStretch : 0
-    let contentSize: CGSize
-    if collapsedChrome {
-      contentSize = CGSize(
-        width: notch.width + stretch + 2 * IslandMetrics.badgeSideExtra,
-        height: max(morph.height, IslandMetrics.badgeSize)
-      )
-    } else {
-      contentSize = CGSize(width: max(morph.width, notch.width), height: morph.height)
-    }
+    let contentSize = IslandMetrics.panelSize(morph: morph, collapsedW: notch.width)
 
     let animating = morph.isAnimating
     var frame = layout.frame(contentSize: contentSize, screenFrame: notch.screen.frame)
@@ -210,16 +199,7 @@ final class IslandPanelController {
   }
 
   private func currentContentSize() -> CGSize {
-    let morph = model.morph
-    let collapsedChrome = morph.phase == .collapsed || morph.phase == .merging || morph.contentProgress < 0.35
-    if collapsedChrome {
-      let stretch = morph.phase == .merging ? morph.mainRightStretch : 0
-      return CGSize(
-        width: notch.width + stretch + 2 * IslandMetrics.badgeSideExtra,
-        height: max(morph.height, IslandMetrics.badgeSize)
-      )
-    }
-    return CGSize(width: max(morph.width, notch.width), height: morph.height)
+    IslandMetrics.panelSize(morph: model.morph, collapsedW: notch.width)
   }
 
   private func moveLayout(by translation: CGSize, completed: Bool) {
