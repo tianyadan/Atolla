@@ -12,12 +12,17 @@ final class IslandViewModel: ObservableObject {
   private var timer: Timer?
   private(set) var config: IslandConfig = .defaults()
 
+  /// 收起态基础宽高（刘海取切口尺寸，药丸取默认胶囊尺寸）。
   var notchWidth: CGFloat = 185
   var notchHeight: CGFloat = 32
+  var displayMode: IslandDisplayMode = .notch
+  var compactMergedPreference = false
+  var onCompactPreferenceChange: ((Bool) -> Void)?
 
   var expandedWidth: CGFloat { notchWidth + IslandMetrics.expandedExtraWidth }
   var expandedHeight: CGFloat { IslandMetrics.expandedHeight(notchH: notchHeight) }
   var events: [IslandEvent] { presentation.items }
+  var wantsCompactMerged: Bool { compactMergedPreference && !events.isEmpty }
 
   func start() {
     reloadConfig()
@@ -102,7 +107,7 @@ final class IslandViewModel: ObservableObject {
   }
 
   func requestCollapse() {
-    morph.collapse(toWidth: notchWidth, toHeight: notchHeight)
+    morph.collapse(toWidth: notchWidth, toHeight: notchHeight, compactMerged: wantsCompactMerged)
   }
 
   func toggleExpand() {
@@ -110,6 +115,30 @@ final class IslandViewModel: ObservableObject {
       requestCollapse()
     } else {
       requestExpandFromMain()
+    }
+  }
+
+  /// 拖动副岛并入 / 从主岛拆出（收起态）。
+  func updateCompactDrag(translationX: CGFloat, travel: CGFloat, merging: Bool) {
+    guard morph.phase == .collapsed || morph.isInteractiveCompact || morph.isCompactMorphing else { return }
+    if !morph.isInteractiveCompact {
+      morph.beginInteractiveCompact(travelDistance: travel, merging: merging)
+    }
+    morph.updateInteractiveCompact(translationX: translationX)
+  }
+
+  func endCompactDrag(translationX: CGFloat, predictedX: CGFloat, travel: CGFloat, merging: Bool) {
+    guard morph.isInteractiveCompact else { return }
+    let commit = IslandCompactSwipe.shouldCommit(
+      translationX: translationX,
+      predictedX: predictedX,
+      travel: travel,
+      merging: merging
+    )
+    morph.endInteractiveCompact(commit: commit)
+    if commit {
+      compactMergedPreference = merging
+      onCompactPreferenceChange?(merging)
     }
   }
 }

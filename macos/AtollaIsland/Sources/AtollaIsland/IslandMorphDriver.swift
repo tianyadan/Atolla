@@ -9,6 +9,8 @@ enum IslandAnimationPhase: Equatable {
   case expanding
   case expanded
   case collapsing
+  case mergingCompact
+  case splittingCompact
 }
 
 /// 几何 morph + 副岛 mergeProgress 驱动。
@@ -37,6 +39,12 @@ final class IslandMorphDriver: ObservableObject {
   private(set) var bridgeProgress: CGFloat = 0
   /// merge 完成前仍参与布局；完成后移除
   private(set) var secondaryInLayout: Bool = true
+  /// 收起态是否已把副岛吸收进主岛（与展开列表无关）
+  private(set) var compactMerged = false
+  /// 0 = 副岛分立，1 = 已并入主岛。用于宽度与内嵌角标插值。
+  private(set) var compactAbsorbProgress: CGFloat = 0
+  /// 手指正在拖动副岛并入 / 拆出
+  private(set) var isInteractiveCompact = false
 
   /// 每帧几何更新后回调（面板跟窗用，与 morph 同 vsync）
   var onFrame: (() -> Void)?
@@ -58,8 +66,14 @@ final class IslandMorphDriver: ObservableObject {
   private var pendingExpandW: CGFloat = 0
   private var pendingExpandH: CGFloat = 0
   private var mergeTravel: CGFloat = 0
+  private var idleCollapsedWidth: CGFloat = 185
+  private var idleCollapsedHeight: CGFloat = 32
+  private var fromAbsorb: CGFloat = 0
+  private var toAbsorb: CGFloat = 0
+  private var compactAnimDuration: CFTimeInterval = 0.30
+  private var pendingCompactMerged = false
 
-  private enum Mode { case idle, merging, expanding, collapsing }
+  private enum Mode { case idle, merging, expanding, collapsing, mergingCompact, splittingCompact, interactiveCompact }
 
   // MARK: 可调参数（略拉长以增加插值帧，曲线更细）
 
@@ -114,29 +128,48 @@ final class IslandMorphDriver: ObservableObject {
 
   /// 交互锁：merge / expand / collapse 中禁止再点副岛
   var blocksSecondaryTap: Bool {
-    phase == .merging || phase == .expanding || phase == .expanded || phase == .collapsing || isAnimating
+    phase == .merging
+      || phase == .expanding
+      || phase == .expanded
+      || phase == .collapsing
+      || phase == .mergingCompact
+      || phase == .splittingCompact
+      || isAnimating
+      || isInteractiveCompact
   }
 
-  func syncIdle(width w: CGFloat, height h: CGFloat, expanded: Bool) {
-    guard !isAnimating else { return }
+  var isCompactMorphing: Bool {
+    phase == .mergingCompact || phase == .splittingCompact || isInteractiveCompact
+  }
+
+  func syncIdle(width w: CGFloat, height h: CGFloat, expanded: Bool, compactMerged merged: Bool = false) {
+    guard !isAnimating, !isInteractiveCompact else { return }
+    idleCollapsedWidth = w
+    idleCollapsedHeight = h
+    let absorb: CGFloat = (!expanded && merged) ? 1 : 0
     publish {
-      width = w
+      width = Self.compactWidth(base: w, absorb: absorb)
       height = h
       contentProgress = expanded ? 1 : 0
       expandProgress = expanded ? 1 : 0
       targetExpanded = expanded
       phase = expanded ? .expanded : .collapsed
-      resetMergeVisuals(secondaryVisible: !expanded)
+      compactMerged = !expanded && merged
+      compactAbsorbProgress = absorb
+      isInteractiveCompact = false
+      resetMergeVisuals(secondaryVisible: !expanded && !merged)
     }
     onFrame?()
   }
 
   /// 主岛点击：直接展开（跳过副岛 merge）
   func expand(toWidth: CGFloat, toHeight: CGFloat) {
-    guard phase == .collapsed, !isAnimating else { return }
+    guard phase == .collapsed, !isAnimating, !isInteractiveCompact else { return }
     publish {
       secondaryInLayout = false
       resetMergeVisuals(secondaryVisible: false)
+      // 从并入收起展开时，宽度从当前加宽值起步，避免跳变
+      compactAbsorbProgress = compactMerged ? 1 : 0
     }
     beginExpand(toWidth: toWidth, toHeight: toHeight)
   }
@@ -147,12 +180,17 @@ final class IslandMorphDriver: ObservableObject {
     toHeight: CGFloat,
     travelDistance: CGFloat
   ) {
-    guard phase == .collapsed, !isAnimating else { return }
+    guard phase == .collapsed, !isAnimating, !isInteractiveCompact else { return }
+    if compactMerged {
+      expand(toWidth: toWidth, toHeight: toHeight)
+      return
+    }
     pendingExpandW = toWidth
     pendingExpandH = toHeight
     mergeTravel = max(travelDistance, IslandMetrics.badgeGap + IslandMetrics.badgeSize * 0.5)
     publish {
       mergeProgress = 0
+      compactAbsorbProgress = 0
       secondaryInLayout = true
       resetMergeVisuals(secondaryVisible: true)
       targetExpanded = true
@@ -162,21 +200,107 @@ final class IslandMorphDriver: ObservableObject {
     beginDisplayLink()
   }
 
-  func collapse(toWidth: CGFloat, toHeight: CGFloat) {
-    if phase == .merging { return }
+  func collapse(toWidth: CGFloat, toHeight: CGFloat, compactMerged merged: Bool = false) {
+    if phase == .merging || phase == .mergingCompact || phase == .splittingCompact { return }
+    if isInteractiveCompact { return }
+    idleCollapsedWidth = toWidth
+    idleCollapsedHeight = toHeight
+    pendingCompactMerged = merged
     fromW = width
     fromH = height
     fromContent = contentProgress
     fromExpand = expandProgress
-    toW = toWidth
+    toW = Self.compactWidth(base: toWidth, absorb: merged ? 1 : 0)
     toH = toHeight
     publish {
       targetExpanded = false
       phase = .collapsing
       secondaryInLayout = false
+      compactAbsorbProgress = merged ? 1 : 0
     }
     mode = .collapsing
     beginDisplayLink()
+  }
+
+  /// 收起态把副岛并入主岛，不展开列表。
+  func mergeSecondary(travelDistance: CGFloat) {
+    guard phase == .collapsed, !isAnimating, !isInteractiveCompact, !compactMerged else { return }
+    startCompactAnimation(merging: true, travelDistance: travelDistance, from: compactAbsorbProgress, to: 1)
+  }
+
+  /// 收起态把副岛从主岛拆出。
+  func splitSecondary(travelDistance: CGFloat) {
+    guard phase == .collapsed, !isAnimating, !isInteractiveCompact, compactMerged else { return }
+    startCompactAnimation(merging: false, travelDistance: travelDistance, from: compactAbsorbProgress, to: 0)
+  }
+
+  func beginInteractiveCompact(travelDistance: CGFloat, merging: Bool) {
+    guard phase == .collapsed, !isAnimating, !isInteractiveCompact else { return }
+    if merging, compactMerged { return }
+    if !merging, !compactMerged { return }
+    mergeTravel = max(travelDistance, IslandMetrics.badgeGap + IslandMetrics.badgeSize * 0.5)
+    publish {
+      isInteractiveCompact = true
+      targetExpanded = false
+      phase = merging ? .mergingCompact : .splittingCompact
+      secondaryInLayout = true
+      if merging {
+        compactMerged = false
+        compactAbsorbProgress = 0
+        applyMergeVisuals(progress: 0)
+      } else {
+        compactAbsorbProgress = 1
+        applyMergeVisuals(progress: 1)
+      }
+    }
+    mode = .interactiveCompact
+    onFrame?()
+  }
+
+  func updateInteractiveCompact(translationX: CGFloat) {
+    guard isInteractiveCompact else { return }
+    let merging = phase == .mergingCompact
+    let p = IslandCompactSwipe.progress(translationX: translationX, travel: mergeTravel, merging: merging)
+    publish { applyCompactProgress(p) }
+    onFrame?()
+  }
+
+  func endInteractiveCompact(commit: Bool) {
+    guard isInteractiveCompact else { return }
+    let merging = phase == .mergingCompact
+    let target: CGFloat = (commit ? (merging ? 1 : 0) : (merging ? 0 : 1))
+    isInteractiveCompact = false
+    startCompactAnimation(
+      merging: target == 1,
+      travelDistance: mergeTravel,
+      from: compactAbsorbProgress,
+      to: target
+    )
+  }
+
+  private func startCompactAnimation(
+    merging _: Bool,
+    travelDistance: CGFloat,
+    from: CGFloat,
+    to: CGFloat
+  ) {
+    mergeTravel = max(travelDistance, IslandMetrics.badgeGap + IslandMetrics.badgeSize * 0.5)
+    fromAbsorb = from
+    toAbsorb = to
+    compactAnimDuration = mergeDuration * CFTimeInterval(max(0.25, abs(to - from)))
+    publish {
+      isInteractiveCompact = false
+      targetExpanded = false
+      phase = to >= from ? .mergingCompact : .splittingCompact
+      secondaryInLayout = true
+      applyCompactProgress(from)
+    }
+    mode = to >= from ? .mergingCompact : .splittingCompact
+    beginDisplayLink()
+  }
+
+  static func compactWidth(base: CGFloat, absorb: CGFloat) -> CGFloat {
+    base + IslandMetrics.compactMergedExtraWidth * absorb
   }
 
   private func beginExpand(toWidth: CGFloat, toHeight: CGFloat) {
@@ -263,6 +387,7 @@ final class IslandMorphDriver: ObservableObject {
           secondaryTextOpacity = 0
           bridgeProgress = 0
           mergeProgress = 1
+          compactAbsorbProgress = 0
           secondaryInLayout = false
           width = max(width, fromW)
         }
@@ -276,10 +401,21 @@ final class IslandMorphDriver: ObservableObject {
     case .collapsing:
       publish { applyCollapse(t: t) }
       if t >= collapseDuration {
-        publish { resetMergeVisuals(secondaryVisible: true) }
+        publish {
+          compactMerged = pendingCompactMerged
+          compactAbsorbProgress = pendingCompactMerged ? 1 : 0
+          resetMergeVisuals(secondaryVisible: !pendingCompactMerged)
+        }
         finish(w: toW, h: toH, content: 0, phase: .collapsed)
       }
-    case .idle:
+    case .mergingCompact, .splittingCompact:
+      publish { applyCompactAnimation(t: t) }
+      if t >= compactAnimDuration {
+        let merged = toAbsorb >= 0.5
+        publish { settleCompact(merged: merged) }
+        finish(w: Self.compactWidth(base: idleCollapsedWidth, absorb: merged ? 1 : 0), h: idleCollapsedHeight, content: 0, phase: .collapsed)
+      }
+    case .interactiveCompact, .idle:
       stopDisplayLink()
     }
   }
@@ -318,7 +454,48 @@ final class IslandMorphDriver: ObservableObject {
     expandProgress = 0
     let u = CGFloat(min(1, max(0, t / mergeDuration)))
     // 前快后慢：副岛被吸引
-    let p = mergeEase(u)
+    applyMergeVisuals(progress: mergeEase(u))
+  }
+
+  private func applyCompactAnimation(t: CFTimeInterval) {
+    expandProgress = 0
+    let u = CGFloat(min(1, max(0, t / max(compactAnimDuration, 0.001))))
+    let p = fromAbsorb + (toAbsorb - fromAbsorb) * mergeEase(u)
+    applyCompactProgress(p)
+  }
+
+  private func applyCompactProgress(_ p: CGFloat) {
+    let absorb = min(1, max(0, p))
+    expandProgress = 0
+    contentProgress = 0
+    compactAbsorbProgress = absorb
+    compactMerged = absorb > 0.5
+    width = Self.compactWidth(base: idleCollapsedWidth, absorb: absorb)
+    height = idleCollapsedHeight
+    secondaryInLayout = true
+    applyMergeVisuals(progress: absorb)
+  }
+
+  private func settleCompact(merged: Bool) {
+    compactMerged = merged
+    compactAbsorbProgress = merged ? 1 : 0
+    width = Self.compactWidth(base: idleCollapsedWidth, absorb: compactAbsorbProgress)
+    height = idleCollapsedHeight
+    isInteractiveCompact = false
+    if merged {
+      applyMergeVisuals(progress: 1)
+      secondaryScale = 0.01
+      secondaryTextOpacity = 0
+      bridgeProgress = 0
+      mainRightStretch = 0
+      mergeProgress = 1
+      secondaryInLayout = false
+    } else {
+      resetMergeVisuals(secondaryVisible: true)
+    }
+  }
+
+  private func applyMergeVisuals(progress p: CGFloat) {
     mergeProgress = p
 
     // 位移：全程向左

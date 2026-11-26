@@ -1,5 +1,62 @@
 import Foundation
 
+/// 灵动岛显示模式：刘海贴合摄像头切口，药丸为悬浮胶囊。
+enum IslandDisplayMode: String, Codable, CaseIterable, Equatable, Hashable {
+  case notch
+  case pill
+
+  var title: String {
+    switch self {
+    case .notch: return "刘海屏"
+    case .pill: return "药丸屏"
+    }
+  }
+
+  var caption: String {
+    switch self {
+    case .notch: return "贴合摄像头切口，顶边与屏幕齐平"
+    case .pill: return "悬浮胶囊，适合外置显示器"
+    }
+  }
+
+  static func `default`(hasHardwareNotch: Bool) -> IslandDisplayMode {
+    hasHardwareNotch ? .notch : .pill
+  }
+}
+
+/// 纯函数：副岛并入 / 拆出滑动的进度与阈值判定。
+enum IslandCompactSwipe {
+  static let minimumDistance: CGFloat = 28
+  static let travelRatio: CGFloat = 0.45
+
+  static func progress(translationX: CGFloat, travel: CGFloat, merging: Bool) -> CGFloat {
+    let span = max(travel, 1)
+    if merging {
+      return min(1, max(0, -translationX / span))
+    }
+    return min(1, max(0, 1 - translationX / span))
+  }
+
+  static func threshold(travel: CGFloat) -> CGFloat {
+    max(minimumDistance, travel * travelRatio)
+  }
+
+  static func shouldCommit(
+    translationX: CGFloat,
+    predictedX: CGFloat,
+    travel: CGFloat,
+    merging: Bool
+  ) -> Bool {
+    let limit = threshold(travel: travel)
+    let candidate = abs(predictedX) > abs(translationX) ? predictedX : translationX
+    if merging {
+      return -translationX >= limit || -candidate >= limit
+    }
+    return translationX >= limit || candidate >= limit
+  }
+}
+
+
 enum IslandResizeEdge: String {
   case left
   case right
@@ -40,6 +97,30 @@ enum IslandResizeEdge: String {
 /// 保存相对于显示器的锚点与缩放倍率，避免显示器重排后保留失效的全局坐标。
 struct IslandLayout: Codable, Equatable {
   static let `default` = IslandLayout()
+  /// 药丸屏默认与屏幕顶（或菜单栏下沿）的间距。
+  static let defaultPillGap: CGFloat = 10
+  static let defaultPillSize = CGSize(width: 160, height: 34)
+
+  static func defaultPillTopInset(menuBarHeight: CGFloat = 0) -> CGFloat {
+    max(0, menuBarHeight) + defaultPillGap
+  }
+
+  static func defaultForMode(
+    _ mode: IslandDisplayMode,
+    screenFrame: CGRect,
+    topInset: CGFloat = defaultPillGap
+  ) -> IslandLayout {
+    switch mode {
+    case .notch:
+      return .default
+    case .pill:
+      var layout = IslandLayout()
+      layout.centerXRatio = 0.5
+      let inset = min(max(0, topInset), max(0, screenFrame.height - 1))
+      layout.topYRatio = (screenFrame.height - inset) / max(screenFrame.height, 1)
+      return layout
+    }
+  }
 
   private static let minimumSize = CGSize(width: 160, height: 18)
   private static let maximumSize = CGSize(width: 640, height: 480)
@@ -237,29 +318,85 @@ struct IslandLayoutSizeBounds {
   let height: ClosedRange<Double>
 }
 
-/// 按显示器隔离偏好，防止外接屏布局覆盖内建屏的刘海布局。
+/// 按显示器与模式隔离偏好，防止外接屏布局覆盖内建屏的刘海布局。
 final class IslandLayoutStore {
   private let defaults: UserDefaults
   private let keyPrefix = "atolla.island.layout."
+  private let modeKeyPrefix = "atolla.island.mode."
+  private let compactKeyPrefix = "atolla.island.compact."
+  private let targetDisplayKey = "atolla.island.targetDisplay"
 
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
   }
 
+  /// 兼容旧接口：按显示器读取刘海布局。
   func load(displayID: String) -> IslandLayout {
-    guard let data = defaults.data(forKey: key(for: displayID)),
+    load(displayID: displayID, mode: .notch) ?? .default
+  }
+
+  func save(_ layout: IslandLayout, displayID: String) {
+    save(layout, displayID: displayID, mode: .notch)
+  }
+
+  func load(displayID: String, mode: IslandDisplayMode) -> IslandLayout? {
+    guard let data = defaults.data(forKey: layoutKey(displayID: displayID, mode: mode)),
           let layout = try? JSONDecoder().decode(IslandLayout.self, from: data) else {
-      return .default
+      return nil
     }
     return layout
   }
 
-  func save(_ layout: IslandLayout, displayID: String) {
-    guard let data = try? JSONEncoder().encode(layout) else { return }
-    defaults.set(data, forKey: key(for: displayID))
+  func loadOrDefault(
+    displayID: String,
+    mode: IslandDisplayMode,
+    screenFrame: CGRect,
+    topInset: CGFloat = IslandLayout.defaultPillGap
+  ) -> IslandLayout {
+    load(displayID: displayID, mode: mode) ?? .defaultForMode(mode, screenFrame: screenFrame, topInset: topInset)
   }
 
-  private func key(for displayID: String) -> String {
-    keyPrefix + displayID
+  func save(_ layout: IslandLayout, displayID: String, mode: IslandDisplayMode) {
+    guard let data = try? JSONEncoder().encode(layout) else { return }
+    defaults.set(data, forKey: layoutKey(displayID: displayID, mode: mode))
+  }
+
+  func loadMode(displayID: String) -> IslandDisplayMode? {
+    guard let raw = defaults.string(forKey: modeKeyPrefix + displayID) else { return nil }
+    return IslandDisplayMode(rawValue: raw)
+  }
+
+  func saveMode(_ mode: IslandDisplayMode, displayID: String) {
+    defaults.set(mode.rawValue, forKey: modeKeyPrefix + displayID)
+  }
+
+  func loadCompactMerged(displayID: String, mode: IslandDisplayMode) -> Bool {
+    defaults.object(forKey: compactKey(displayID: displayID, mode: mode)) as? Bool ?? false
+  }
+
+  func saveCompactMerged(_ merged: Bool, displayID: String, mode: IslandDisplayMode) {
+    defaults.set(merged, forKey: compactKey(displayID: displayID, mode: mode))
+  }
+
+  func loadTargetDisplayID() -> String? {
+    defaults.string(forKey: targetDisplayKey)
+  }
+
+  func saveTargetDisplayID(_ displayID: String) {
+    defaults.set(displayID, forKey: targetDisplayKey)
+  }
+
+  private func layoutKey(displayID: String, mode: IslandDisplayMode) -> String {
+    switch mode {
+    case .notch:
+      // 沿用旧键，避免丢失已有刘海布局
+      return keyPrefix + displayID
+    case .pill:
+      return keyPrefix + displayID + ".pill"
+    }
+  }
+
+  private func compactKey(displayID: String, mode: IslandDisplayMode) -> String {
+    compactKeyPrefix + displayID + "." + mode.rawValue
   }
 }

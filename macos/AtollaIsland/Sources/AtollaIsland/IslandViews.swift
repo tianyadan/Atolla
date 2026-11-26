@@ -10,6 +10,16 @@ enum IslandMetrics {
   static let badgeSize: CGFloat = 22
   static let badgeGap: CGFloat = 14
   static let purpleCount = Color(red: 0.72, green: 0.42, blue: 0.98)
+  static let defaultPillSize = IslandLayout.defaultPillSize
+  /// 并入收起时主岛加宽，以容纳内嵌角标
+  static let compactMergedExtraWidth: CGFloat = 28
+
+  static func collapsedSize(mode: IslandDisplayMode, notch: NotchGeometry) -> CGSize {
+    switch mode {
+    case .notch: return CGSize(width: notch.width, height: notch.height)
+    case .pill: return defaultPillSize
+    }
+  }
 
   static var fixedListHeight: CGFloat {
     maxVisibleRows * rowHeight + listBottomPad
@@ -30,16 +40,25 @@ enum IslandMetrics {
     .spring(response: 0.36, dampingFraction: 0.90, blendDuration: 0)
   }
 
-  /// 主岛外形宽度：仅收起/并入锁在刘海宽；展开与收起全程跟 morph，避免中途切公式跳变。
+  /// 主岛外形宽度：仅收起/并入锁在基础宽；展开与收起全程跟 morph，避免中途切公式跳变。
   static func shapeWidth(morph: IslandMorphDriver, collapsedW: CGFloat) -> CGFloat {
-    let stretch = (morph.phase == .merging || morph.phase == .collapsed) ? morph.mainRightStretch : 0
-    let base = (morph.phase == .collapsed || morph.phase == .merging) ? collapsedW : morph.width
+    let usesCollapsedBase = morph.phase == .collapsed
+      || morph.phase == .merging
+      || morph.phase == .mergingCompact
+      || morph.phase == .splittingCompact
+    let stretch = usesCollapsedBase ? morph.mainRightStretch : 0
+    let absorb = usesCollapsedBase ? morph.compactAbsorbProgress : 0
+    let base = usesCollapsedBase
+      ? collapsedW + compactMergedExtraWidth * absorb
+      : morph.width
     return base + stretch
   }
 
-  /// 窗口取「角标布局」与当前外形的较大值，展开开始时不会先从角标宽收到刘海宽再张开。
+  /// 窗口取「角标布局」与当前外形的较大值，展开开始时不会先从角标宽收到基础宽再张开。
+  /// 角标留白保持稳定，避免并入时坐标系随窗口左右收缩而带动副岛。
   static func panelSize(morph: IslandMorphDriver, collapsedW: CGFloat) -> CGSize {
-    let stretch = morph.phase == .merging ? morph.mainRightStretch : 0
+    let stretching = morph.phase == .merging || morph.isCompactMorphing
+    let stretch = stretching ? morph.mainRightStretch : 0
     let chrome = collapsedW + 2 * badgeSideExtra + stretch
     let shape = shapeWidth(morph: morph, collapsedW: collapsedW)
     return CGSize(width: max(chrome, shape), height: max(morph.height, badgeSize))
@@ -100,14 +119,25 @@ struct IslandRootView: View {
   @ObservedObject var morph: IslandMorphDriver
   @ObservedObject var layoutEditor: IslandLayoutEditor
   var notch: NotchGeometry
+  var displayMode: IslandDisplayMode
   @State private var isLayoutEditorHovering = false
 
-  private var collapsedW: CGFloat { notch.width }
-  private var collapsedH: CGFloat { notch.height }
-  private var expandedW: CGFloat { notch.width + IslandMetrics.expandedExtraWidth }
+  private var collapsedSize: CGSize { IslandMetrics.collapsedSize(mode: displayMode, notch: notch) }
+  private var collapsedW: CGFloat { collapsedSize.width }
+  private var collapsedH: CGFloat { collapsedSize.height }
+  private var expandedW: CGFloat { collapsedW + IslandMetrics.expandedExtraWidth }
   private var eventCount: Int { model.presentation.count }
   private var showSecondary: Bool {
     eventCount > 0 && morph.secondaryInLayout && morph.contentProgress < 0.35
+  }
+  private var showInlineBadge: Bool {
+    eventCount > 0
+      && morph.compactAbsorbProgress > 0.05
+      && morph.contentProgress < 0.35
+      && (morph.phase == .collapsed || morph.isCompactMorphing)
+  }
+  private var allowsCompactSwipe: Bool {
+    !layoutEditor.isEditingEnabled && eventCount > 0
   }
 
   /// 主岛绘制宽度：收起/并入锁刘海宽；展开与收起全程跟随 morph。
@@ -151,37 +181,36 @@ struct IslandRootView: View {
 
   var body: some View {
     ZStack(alignment: .topLeading) {
-      // —— 主岛：左右镜像 MacNotchShape；frame 必须完整落入 panel，禁止右侧 clip ——
-      let notchShape = MacNotchShape.from(morph: morph)
-      notchShape
-        .fill(Color.black)
-        .overlay(
-          notchShape
-            .stroke(Color.white.opacity(0.06 * morph.contentProgress), lineWidth: 0.5)
-        )
+      // —— 主岛：刘海用 MacNotchShape，药丸用全圆角胶囊 ——
+      islandChrome
         .frame(width: shapeWidth, height: morph.height, alignment: .topLeading)
         .offset(x: mainLeadingX, y: 0)
         .allowsHitTesting(false)
 
       // —— 液态桥：主岛右缘 ↔ 副岛 ——
-      if morph.bridgeProgress > 0.01, showSecondary || morph.phase == .merging {
+      if morph.bridgeProgress > 0.01, showSecondary || morph.phase == .merging || morph.isCompactMorphing {
         mergeBridge
           .allowsHitTesting(false)
       }
 
       // —— 副岛圆形 + 数字（始终同层，不 if 删除到 merge 完）——
-      if showSecondary || morph.phase == .merging {
+      if showSecondary || morph.phase == .merging || morph.isCompactMorphing {
         secondaryIsland
       }
 
-      // 主岛点击热区（刘海本体）
-      if morph.phase == .collapsed || morph.phase == .merging {
+      if showInlineBadge {
+        inlineBadge
+      }
+
+      // 主岛点击 / 向右滑动拆出副岛（热区覆盖并入后的加宽部分）
+      if morph.phase == .collapsed || morph.phase == .merging || morph.isCompactMorphing {
         Color.clear
-          .frame(width: collapsedW, height: collapsedH)
+          .frame(width: shapeWidth, height: max(morph.height, collapsedH))
           .contentShape(Rectangle())
           .offset(x: mainLeadingX, y: 0)
+          .gesture(mainSwipeGesture)
           .onTapGesture { model.requestExpandFromMain() }
-          .allowsHitTesting(morph.phase == .collapsed)
+          .allowsHitTesting(morph.phase == .collapsed || morph.isInteractiveCompact)
       }
 
       // 展开内容
@@ -210,9 +239,38 @@ struct IslandRootView: View {
     // morph 已由 DisplayLink 逐帧插值，禁止 SwiftUI 隐式动画再插一层（会掉帧/卡顿）
     .transaction { $0.animation = nil }
     .onAppear {
-      morph.syncIdle(width: collapsedW, height: collapsedH, expanded: false)
+      morph.syncIdle(
+        width: collapsedW,
+        height: collapsedH,
+        expanded: morph.targetExpanded,
+        compactMerged: model.wantsCompactMerged
+      )
+    }
+    .onChange(of: eventCount) { _, count in
+      guard !morph.isAnimating, !morph.isInteractiveCompact, morph.phase == .collapsed else { return }
+      morph.syncIdle(
+        width: collapsedW,
+        height: collapsedH,
+        expanded: false,
+        compactMerged: model.compactMergedPreference && count > 0
+      )
     }
     .onHover { isLayoutEditorHovering = $0 }
+  }
+
+  @ViewBuilder
+  private var islandChrome: some View {
+    let line = Color.white.opacity(0.06 * morph.contentProgress)
+    if displayMode == .pill {
+      Capsule(style: .continuous)
+        .fill(Color.black)
+        .overlay(Capsule(style: .continuous).stroke(line, lineWidth: 0.5))
+    } else {
+      let notchShape = MacNotchShape.from(morph: morph)
+      notchShape
+        .fill(Color.black)
+        .overlay(notchShape.stroke(line, lineWidth: 0.5))
+    }
   }
 
   /// 副岛：位置/缩放/数字透明度由 mergeProgress 派生量驱动
@@ -242,11 +300,73 @@ struct IslandRootView: View {
     .frame(width: size, height: size)
     .position(x: secondaryCenterX, y: secondaryCenterY)
     .opacity(Double(max(0, 1 - morph.mergeProgress * 0.15))) // 末段略融进主岛，不 abrupt 0
+    .gesture(badgeSwipeGesture)
     .onTapGesture {
       model.requestMergeThenExpand(travel: mergeTravel)
     }
-    .allowsHitTesting(morph.phase == .collapsed && !morph.blocksSecondaryTap)
+    .allowsHitTesting((morph.phase == .collapsed && !morph.blocksSecondaryTap) || morph.isInteractiveCompact)
     .help("\(eventCount) 个\(statusLabel)事件")
+  }
+
+  private var badgeSwipeGesture: some Gesture {
+    DragGesture(minimumDistance: 8)
+      .onChanged { value in
+        guard allowsCompactSwipe else { return }
+        model.updateCompactDrag(translationX: value.translation.width, travel: mergeTravel, merging: true)
+      }
+      .onEnded { value in
+        guard allowsCompactSwipe else { return }
+        model.endCompactDrag(
+          translationX: value.translation.width,
+          predictedX: value.predictedEndTranslation.width,
+          travel: mergeTravel,
+          merging: true
+        )
+      }
+  }
+
+  private var mainSwipeGesture: some Gesture {
+    DragGesture(minimumDistance: 8)
+      .onChanged { value in
+        guard allowsCompactSwipe, morph.compactMerged || morph.isInteractiveCompact else { return }
+        model.updateCompactDrag(translationX: value.translation.width, travel: mergeTravel, merging: false)
+      }
+      .onEnded { value in
+        guard allowsCompactSwipe, morph.isInteractiveCompact else { return }
+        model.endCompactDrag(
+          translationX: value.translation.width,
+          predictedX: value.predictedEndTranslation.width,
+          travel: mergeTravel,
+          merging: false
+        )
+      }
+  }
+
+  /// 并入收起后，角标内容显示在主岛右侧。
+  private var inlineBadge: some View {
+    let fade = min(1, max(0, (morph.compactAbsorbProgress - 0.45) / 0.40))
+    return HStack(spacing: 1) {
+      if model.presentation.active_kind == .running {
+        JellyAvatarView(
+          color: model.events.first?.jelly_color ?? "blue",
+          size: 10,
+          state: .working
+        )
+      } else {
+        IslandStatusSymbol(kind: model.presentation.active_kind, size: 10)
+      }
+      Text(eventCount > 99 ? "99+" : "\(eventCount)")
+        .font(.system(size: eventCount > 9 ? 6 : 7, weight: .bold, design: .rounded))
+        .foregroundStyle(statusColor)
+        .minimumScaleFactor(0.6)
+    }
+    .frame(width: IslandMetrics.badgeSize, height: IslandMetrics.badgeSize)
+    .opacity(Double(fade))
+    .position(
+      x: mainLeadingX + shapeWidth - IslandMetrics.badgeSize / 2 - 8,
+      y: max(collapsedH, IslandMetrics.badgeSize) / 2
+    )
+    .allowsHitTesting(false)
   }
 
   /// 主岛右缘与副岛之间的液态桥（Capsule 几何连接）

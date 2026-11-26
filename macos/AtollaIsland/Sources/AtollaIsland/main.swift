@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       keyEquivalent: "l"
     )
     layoutItem.target = self
-    layoutItem.toolTip = "设置灵动岛尺寸、位置与四周边距"
+    layoutItem.toolTip = "设置灵动岛模式、尺寸、位置与四周边距"
     menu.addItem(layoutItem)
     menu.addItem(NSMenuItem.separator())
     menu.addItem(NSMenuItem(title: "退出", action: #selector(quit), keyEquivalent: "q"))
