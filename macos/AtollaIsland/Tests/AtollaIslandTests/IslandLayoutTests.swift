@@ -184,7 +184,10 @@ final class IslandLayoutTests: XCTestCase {
       heightRange: 18...320,
       horizontalPositionRange: 0...1_200,
       verticalPositionRange: 0...860,
-      isAspectRatioLocked: true
+      isAspectRatioLocked: true,
+      displayMode: .notch,
+      displays: [],
+      selectedDisplayID: "primary"
     )
     var updateCount = 0
     let model = IslandLayoutSettingsModel(
@@ -239,5 +242,107 @@ final class IslandLayoutTests: XCTestCase {
     editor.setEditingEnabled(true)
 
     XCTAssertTrue(editor.isEditingEnabled)
+  }
+
+  func testDefaultModeFollowsHardwareNotch() {
+    XCTAssertEqual(IslandDisplayMode.default(hasHardwareNotch: true), .notch)
+    XCTAssertEqual(IslandDisplayMode.default(hasHardwareNotch: false), .pill)
+  }
+
+  func testDefaultPillLayoutCentersBelowTopEdge() {
+    let content = IslandLayout.defaultPillSize
+    let layout = IslandLayout.defaultForMode(.pill, screenFrame: screenFrame)
+    let frame = layout.frame(contentSize: content, screenFrame: screenFrame)
+
+    XCTAssertEqual(frame.midX, screenFrame.midX, accuracy: 0.5)
+    XCTAssertEqual(frame.height, content.height, accuracy: 0.001)
+    XCTAssertEqual(frame.width, content.width, accuracy: 0.001)
+    XCTAssertEqual(screenFrame.maxY - frame.maxY, IslandLayout.defaultPillGap, accuracy: 0.5)
+  }
+
+  func testDefaultPillLayoutAccountsForMenuBarHeight() {
+    let inset = IslandLayout.defaultPillTopInset(menuBarHeight: 24)
+    let layout = IslandLayout.defaultForMode(.pill, screenFrame: screenFrame, topInset: inset)
+    let frame = layout.frame(contentSize: IslandLayout.defaultPillSize, screenFrame: screenFrame)
+
+    XCTAssertEqual(inset, 34, accuracy: 0.001)
+    XCTAssertEqual(screenFrame.maxY - frame.maxY, 34, accuracy: 0.5)
+  }
+
+  func testDefaultNotchLayoutStaysFlushWithTop() {
+    let layout = IslandLayout.defaultForMode(.notch, screenFrame: screenFrame)
+    let frame = layout.frame(contentSize: contentSize, screenFrame: screenFrame)
+
+    XCTAssertEqual(layout, IslandLayout.default)
+    XCTAssertEqual(frame.maxY, screenFrame.maxY, accuracy: 0.001)
+  }
+
+  func testStorePreservesLegacyLayoutAsNotchAndKeepsPillIndependent() {
+    let store = IslandLayoutStore(defaults: UserDefaults(suiteName: "AtollaIslandTests.\(UUID().uuidString)")!)
+    var notchLayout = IslandLayout.default
+    notchLayout.widthScale = 1.25
+    var pillLayout = IslandLayout.defaultForMode(.pill, screenFrame: screenFrame)
+    pillLayout.heightScale = 1.4
+
+    store.save(notchLayout, displayID: "primary")
+    store.save(pillLayout, displayID: "primary", mode: .pill)
+
+    XCTAssertEqual(store.load(displayID: "primary"), notchLayout)
+    XCTAssertEqual(store.load(displayID: "primary", mode: .notch), notchLayout)
+    XCTAssertEqual(store.load(displayID: "primary", mode: .pill), pillLayout)
+  }
+
+  func testStoreKeepsModeAndCompactPreferencePerDisplayAndMode() {
+    let store = IslandLayoutStore(defaults: UserDefaults(suiteName: "AtollaIslandTests.\(UUID().uuidString)")!)
+
+    store.saveMode(.pill, displayID: "external")
+    store.saveMode(.notch, displayID: "built-in")
+    store.saveCompactMerged(true, displayID: "external", mode: .pill)
+    store.saveCompactMerged(false, displayID: "external", mode: .notch)
+    store.saveTargetDisplayID("external")
+
+    XCTAssertEqual(store.loadMode(displayID: "external"), .pill)
+    XCTAssertEqual(store.loadMode(displayID: "built-in"), .notch)
+    XCTAssertNil(store.loadMode(displayID: "unknown"))
+    XCTAssertTrue(store.loadCompactMerged(displayID: "external", mode: .pill))
+    XCTAssertFalse(store.loadCompactMerged(displayID: "external", mode: .notch))
+    XCTAssertFalse(store.loadCompactMerged(displayID: "built-in", mode: .notch))
+    XCTAssertEqual(store.loadTargetDisplayID(), "external")
+  }
+
+  func testLoadOrDefaultUsesModeSpecificFallback() {
+    let store = IslandLayoutStore(defaults: UserDefaults(suiteName: "AtollaIslandTests.\(UUID().uuidString)")!)
+
+    let notch = store.loadOrDefault(displayID: "fresh", mode: .notch, screenFrame: screenFrame)
+    let pill = store.loadOrDefault(displayID: "fresh", mode: .pill, screenFrame: screenFrame)
+
+    XCTAssertEqual(notch, IslandLayout.default)
+    XCTAssertEqual(pill, IslandLayout.defaultForMode(.pill, screenFrame: screenFrame))
+  }
+
+  func testCompactSwipeProgressAndThreshold() {
+    let travel: CGFloat = 40
+
+    XCTAssertEqual(IslandCompactSwipe.progress(translationX: 0, travel: travel, merging: true), 0, accuracy: 0.001)
+    XCTAssertEqual(IslandCompactSwipe.progress(translationX: -20, travel: travel, merging: true), 0.5, accuracy: 0.001)
+    XCTAssertEqual(IslandCompactSwipe.progress(translationX: -80, travel: travel, merging: true), 1, accuracy: 0.001)
+    XCTAssertEqual(IslandCompactSwipe.progress(translationX: 20, travel: travel, merging: false), 0.5, accuracy: 0.001)
+    XCTAssertEqual(IslandCompactSwipe.progress(translationX: 0, travel: travel, merging: false), 1, accuracy: 0.001)
+
+    XCTAssertFalse(
+      IslandCompactSwipe.shouldCommit(translationX: -10, predictedX: -12, travel: travel, merging: true)
+    )
+    XCTAssertTrue(
+      IslandCompactSwipe.shouldCommit(translationX: -28, predictedX: -28, travel: travel, merging: true)
+    )
+    XCTAssertTrue(
+      IslandCompactSwipe.shouldCommit(translationX: -10, predictedX: -40, travel: travel, merging: true)
+    )
+    XCTAssertTrue(
+      IslandCompactSwipe.shouldCommit(translationX: 30, predictedX: 30, travel: travel, merging: false)
+    )
+    XCTAssertFalse(
+      IslandCompactSwipe.shouldCommit(translationX: 10, predictedX: 10, travel: travel, merging: false)
+    )
   }
 }

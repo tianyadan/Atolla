@@ -9,9 +9,12 @@ final class IslandPanelController {
   private var hosting: NSHostingView<IslandRootView>?
   private var idleLink: CADisplayLink?
   private var notch = NotchGeometry.resolve()
+  private var displayMode: IslandDisplayMode = .notch
   private var layout = IslandLayout.default
   private let layoutStore = IslandLayoutStore()
   private var layoutEditStart: IslandLayout?
+  private var layoutMoveStartFrame: CGRect?
+  private var layoutMoveStartDisplayID: String?
   private var isLayoutEditingEnabled = false
   private var layoutSettingsPanel: NSPanel?
   private var layoutSettingsModel: IslandLayoutSettingsModel?
@@ -34,8 +37,16 @@ final class IslandPanelController {
 
   func show() {
     model.start()
+    model.onCompactPreferenceChange = { [weak self] merged in
+      self?.persistCompactPreference(merged)
+    }
     refreshNotch(loadLayout: true)
-    model.morph.syncIdle(width: notch.width, height: notch.height, expanded: false)
+    model.morph.syncIdle(
+      width: collapsedSize.width,
+      height: collapsedSize.height,
+      expanded: false,
+      compactMerged: model.wantsCompactMerged
+    )
 
     // morph 每帧 vsync 回调：动画期与插值同相位贴窗
     model.morph.onFrame = { [weak self] in
@@ -52,12 +63,12 @@ final class IslandPanelController {
       Task { await self.model.refresh() }
     }
 
-    let root = IslandRootView(model: model, morph: model.morph, layoutEditor: layoutEditor, notch: notch)
+    let root = makeRootView()
     let view = NSHostingView(rootView: root)
     hosting = view
 
     let panel = NSPanel(
-      contentRect: NSRect(x: 0, y: 0, width: notch.width, height: notch.height),
+      contentRect: NSRect(x: 0, y: 0, width: collapsedSize.width, height: collapsedSize.height),
       styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered,
       defer: false
@@ -85,7 +96,9 @@ final class IslandPanelController {
     ) { [weak self] _ in
       self?.refreshNotch(loadLayout: true)
       self?.rebuildRoot()
+      self?.resyncMorphIfIdle()
       self?.syncSize(force: true)
+      self?.refreshSettingsSnapshot()
     }
 
     // 空闲期低频对齐（动画期走 morph.onFrame，避免双时钟打架）
@@ -100,6 +113,8 @@ final class IslandPanelController {
     isLayoutEditingEnabled.toggle()
     if !isLayoutEditingEnabled {
       layoutEditStart = nil
+      layoutMoveStartFrame = nil
+      layoutMoveStartDisplayID = nil
     }
     layoutEditor.setEditingEnabled(isLayoutEditingEnabled)
     return isLayoutEditingEnabled
@@ -121,12 +136,23 @@ final class IslandPanelController {
       },
       onToggleAspectRatio: { [weak self] in
         self?.toggleAspectRatioFromSettings() ?? snapshot
+      },
+      onChangeMode: { [weak self] mode in
+        self?.changeDisplayMode(mode) ?? snapshot
+      },
+      onChangeDisplay: { [weak self] displayID in
+        self?.changeDisplay(displayID) ?? snapshot
       }
     )
     let root = IslandLayoutSettingsView(model: model) { [weak self] in
       self?.resetLayoutForSettings() ?? snapshot
     }
-    let panel = NSPanel.islandLayoutSettingsPanel(contentView: NSHostingView(rootView: root))
+    let hosting = NSHostingView(rootView: root)
+    let panel = NSPanel.islandLayoutSettingsPanel(contentView: hosting)
+    let fitting = hosting.fittingSize
+    if fitting.width > 0, fitting.height > 0 {
+      panel.setContentSize(fitting)
+    }
     panel.center()
     layoutSettingsModel = model
     layoutSettingsPanel = panel
@@ -136,31 +162,94 @@ final class IslandPanelController {
 
   @objc private func onIdleTick(_ link: CADisplayLink) {
     // 动画中由 morph.onFrame 驱动，此处跳过以免错相位
-    guard !model.morph.isAnimating else { return }
+    guard !model.morph.isAnimating, !model.morph.isInteractiveCompact else { return }
     syncSize(force: false)
   }
 
+  private var collapsedSize: CGSize {
+    IslandMetrics.collapsedSize(mode: displayMode, notch: notch)
+  }
+
+  private var currentScreen: NSScreen { notch.screen }
+
+  private func makeRootView() -> IslandRootView {
+    IslandRootView(
+      model: model,
+      morph: model.morph,
+      layoutEditor: layoutEditor,
+      notch: notch,
+      displayMode: displayMode
+    )
+  }
+
   private func refreshNotch(loadLayout: Bool) {
-    notch = NotchGeometry.resolve()
-    model.notchWidth = notch.width
-    model.notchHeight = notch.height
+    let preferred = layoutStore.loadTargetDisplayID()
+    let screen = NotchGeometry.screen(matching: preferred)
+    let resolvedID = NotchGeometry.displayID(for: screen)
+    if preferred != resolvedID {
+      layoutStore.saveTargetDisplayID(resolvedID)
+    }
+    notch = NotchGeometry(screen: screen)
+    displayMode = layoutStore.loadMode(displayID: resolvedID)
+      ?? .default(hasHardwareNotch: notch.hasHardwareNotch)
+    layoutStore.saveMode(displayMode, displayID: resolvedID)
+    applyCollapsedMetrics()
     if loadLayout {
-      layout = layoutStore.load(displayID: displayID)
+      layout = layoutStore.loadOrDefault(
+        displayID: resolvedID,
+        mode: displayMode,
+        screenFrame: screen.frame,
+        topInset: pillTopInset(for: screen)
+      )
+      model.compactMergedPreference = layoutStore.loadCompactMerged(
+        displayID: resolvedID,
+        mode: displayMode
+      )
       layoutEditor.update(layout: layout)
     }
   }
 
+  private func pillTopInset(for screen: NSScreen) -> CGFloat {
+    IslandLayout.defaultPillTopInset(menuBarHeight: NotchGeometry.menuBarHeight(for: screen))
+  }
+
+  private func applyCollapsedMetrics() {
+    let size = collapsedSize
+    model.notchWidth = size.width
+    model.notchHeight = size.height
+    model.displayMode = displayMode
+  }
+
   private func rebuildRoot() {
     guard let hosting else { return }
-    hosting.rootView = IslandRootView(model: model, morph: model.morph, layoutEditor: layoutEditor, notch: notch)
+    hosting.rootView = makeRootView()
+  }
+
+  private func resyncMorphIfIdle() {
+    guard !model.morph.isAnimating, !model.morph.isInteractiveCompact else { return }
+    if model.morph.targetExpanded {
+      model.morph.syncIdle(
+        width: model.expandedWidth,
+        height: model.expandedHeight,
+        expanded: true,
+        compactMerged: false
+      )
+    } else {
+      model.morph.syncIdle(
+        width: collapsedSize.width,
+        height: collapsedSize.height,
+        expanded: false,
+        compactMerged: model.wantsCompactMerged
+      )
+    }
   }
 
   private func syncSize(force: Bool) {
     let morph = model.morph
-    let contentSize = IslandMetrics.panelSize(morph: morph, collapsedW: notch.width)
+    let contentSize = IslandMetrics.panelSize(morph: morph, collapsedW: collapsedSize.width)
 
-    let animating = morph.isAnimating
-    var frame = layout.frame(contentSize: contentSize, screenFrame: notch.screen.frame)
+    let animating = morph.isAnimating || morph.isInteractiveCompact
+    var frame = layout.frame(contentSize: contentSize, screenFrame: currentScreen.frame)
     // 动画期保留亚像素，减少 ceil 量化跳变；静止再对齐整像素。
     if !animating {
       frame = CGRect(x: round(frame.origin.x), y: round(frame.origin.y), width: ceil(frame.width), height: ceil(frame.height))
@@ -191,21 +280,73 @@ final class IslandPanelController {
   }
 
   private var displayID: String {
-    let key = NSDeviceDescriptionKey("NSScreenNumber")
-    if let number = notch.screen.deviceDescription[key] as? NSNumber {
-      return number.stringValue
-    }
-    return "\(notch.screen.localizedName)-\(notch.screen.frame.width)x\(notch.screen.frame.height)"
+    NotchGeometry.displayID(for: currentScreen)
   }
 
   private func currentContentSize() -> CGSize {
-    IslandMetrics.panelSize(morph: model.morph, collapsedW: notch.width)
+    IslandMetrics.panelSize(morph: model.morph, collapsedW: collapsedSize.width)
+  }
+
+  private func persistLayout() {
+    layoutStore.save(layout, displayID: displayID, mode: displayMode)
+  }
+
+  private func persistCompactPreference(_ merged: Bool) {
+    layoutStore.saveCompactMerged(merged, displayID: displayID, mode: displayMode)
+  }
+
+  private func refreshSettingsSnapshot() {
+    layoutSettingsModel?.replace(snapshot: layoutSettingsSnapshot())
   }
 
   private func moveLayout(by translation: CGSize, completed: Bool) {
-    updateLayout(completed: completed) { startingLayout in
-      startingLayout.moved(by: translation, contentSize: currentContentSize(), screenFrame: notch.screen.frame)
+    if layoutEditStart == nil {
+      layoutEditStart = layout
+      layoutMoveStartFrame = layout.frame(contentSize: currentContentSize(), screenFrame: currentScreen.frame)
+      layoutMoveStartDisplayID = displayID
     }
+    guard let start = layoutEditStart, let startFrame = layoutMoveStartFrame else { return }
+
+    var proposed = startFrame.offsetBy(dx: translation.width, dy: translation.height)
+    let target = screenContaining(frame: proposed) ?? currentScreen
+    proposed = proposed.clamped(in: target.frame)
+
+    let startID = layoutMoveStartDisplayID ?? displayID
+    let targetID = NotchGeometry.displayID(for: target)
+    if targetID != displayID {
+      notch = NotchGeometry(screen: target)
+      layoutStore.saveTargetDisplayID(targetID)
+      applyCollapsedMetrics()
+    }
+
+    layout = start.applying(frame: proposed, contentSize: currentContentSize(), screenFrame: target.frame)
+    layoutEditor.update(layout: layout)
+    syncSize(force: true)
+
+    if completed {
+      layoutStore.saveMode(displayMode, displayID: targetID)
+      layoutStore.saveCompactMerged(model.compactMergedPreference, displayID: targetID, mode: displayMode)
+      persistLayout()
+      layoutEditStart = nil
+      layoutMoveStartFrame = nil
+      layoutMoveStartDisplayID = nil
+      if targetID != startID {
+        // 拖动手势结束后再重建根视图，避免中途打断编辑。
+        rebuildRoot()
+        resyncMorphIfIdle()
+      }
+      refreshSettingsSnapshot()
+    }
+  }
+
+  private func screenContaining(frame: CGRect) -> NSScreen? {
+    let point = CGPoint(x: frame.midX, y: frame.midY)
+    if let exact = NSScreen.screens.first(where: { $0.frame.contains(point) }) {
+      return exact
+    }
+    return NSScreen.screens.max(by: { lhs, rhs in
+      lhs.frame.intersection(frame).area < rhs.frame.intersection(frame).area
+    })
   }
 
   private func resizeLayout(edge: IslandResizeEdge, by translation: CGSize, completed: Bool) {
@@ -214,7 +355,7 @@ final class IslandPanelController {
         edge: edge,
         translation: translation,
         contentSize: currentContentSize(),
-        screenFrame: notch.screen.frame
+        screenFrame: currentScreen.frame
       )
     }
   }
@@ -228,23 +369,33 @@ final class IslandPanelController {
     layoutEditor.update(layout: layout)
     syncSize(force: true)
     if completed {
-      layoutStore.save(layout, displayID: displayID)
+      persistLayout()
       self.layoutEditStart = nil
+      layoutMoveStartFrame = nil
+      layoutMoveStartDisplayID = nil
     }
   }
 
   private func toggleAspectRatioLock() {
     layout.isAspectRatioLocked.toggle()
     layoutEditor.update(layout: layout)
-    layoutStore.save(layout, displayID: displayID)
+    persistLayout()
+    refreshSettingsSnapshot()
   }
 
   private func resetLayout() {
     layoutEditStart = nil
-    layout = .default
+    layoutMoveStartFrame = nil
+    layoutMoveStartDisplayID = nil
+    layout = .defaultForMode(
+      displayMode,
+      screenFrame: currentScreen.frame,
+      topInset: pillTopInset(for: currentScreen)
+    )
     layoutEditor.update(layout: layout)
-    layoutStore.save(layout, displayID: displayID)
+    persistLayout()
     syncSize(force: true)
+    refreshSettingsSnapshot()
   }
 
   private func resetLayoutForSettings() -> IslandLayoutSettingsSnapshot {
@@ -252,8 +403,59 @@ final class IslandPanelController {
     return layoutSettingsSnapshot()
   }
 
+  private func changeDisplayMode(_ mode: IslandDisplayMode) -> IslandLayoutSettingsSnapshot {
+    guard mode != displayMode else { return layoutSettingsSnapshot() }
+    persistLayout()
+    displayMode = mode
+    layoutStore.saveMode(mode, displayID: displayID)
+    layout = layoutStore.loadOrDefault(
+      displayID: displayID,
+      mode: mode,
+      screenFrame: currentScreen.frame,
+      topInset: pillTopInset(for: currentScreen)
+    )
+    model.compactMergedPreference = layoutStore.loadCompactMerged(displayID: displayID, mode: mode)
+    layoutEditStart = nil
+    layoutMoveStartFrame = nil
+    layoutMoveStartDisplayID = nil
+    applyCollapsedMetrics()
+    layoutEditor.update(layout: layout)
+    rebuildRoot()
+    resyncMorphIfIdle()
+    syncSize(force: true)
+    return layoutSettingsSnapshot()
+  }
+
+  private func changeDisplay(_ id: String) -> IslandLayoutSettingsSnapshot {
+    guard id != displayID else { return layoutSettingsSnapshot() }
+    persistLayout()
+    guard let screen = NSScreen.screens.first(where: { NotchGeometry.displayID(for: $0) == id }) else {
+      return layoutSettingsSnapshot()
+    }
+    notch = NotchGeometry(screen: screen)
+    layoutStore.saveTargetDisplayID(id)
+    displayMode = layoutStore.loadMode(displayID: id) ?? .default(hasHardwareNotch: notch.hasHardwareNotch)
+    layoutStore.saveMode(displayMode, displayID: id)
+    layout = layoutStore.loadOrDefault(
+      displayID: id,
+      mode: displayMode,
+      screenFrame: screen.frame,
+      topInset: pillTopInset(for: screen)
+    )
+    model.compactMergedPreference = layoutStore.loadCompactMerged(displayID: id, mode: displayMode)
+    layoutEditStart = nil
+    layoutMoveStartFrame = nil
+    layoutMoveStartDisplayID = nil
+    applyCollapsedMetrics()
+    layoutEditor.update(layout: layout)
+    rebuildRoot()
+    resyncMorphIfIdle()
+    syncSize(force: true)
+    return layoutSettingsSnapshot()
+  }
+
   private func layoutSettingsSnapshot() -> IslandLayoutSettingsSnapshot {
-    let screenFrame = notch.screen.frame
+    let screenFrame = currentScreen.frame
     let frame = layout.frame(contentSize: currentContentSize(), screenFrame: screenFrame)
     let bounds = IslandLayout.sizeBounds(screenFrame: screenFrame)
     let x = frame.minX - screenFrame.minX
@@ -273,7 +475,12 @@ final class IslandPanelController {
       heightRange: bounds.height,
       horizontalPositionRange: horizontalPositionRange,
       verticalPositionRange: verticalPositionRange,
-      isAspectRatioLocked: layout.isAspectRatioLocked
+      isAspectRatioLocked: layout.isAspectRatioLocked,
+      displayMode: displayMode,
+      displays: NSScreen.screens.map {
+        IslandDisplayOption(id: NotchGeometry.displayID(for: $0), name: $0.localizedName)
+      },
+      selectedDisplayID: displayID
     )
   }
 
@@ -281,7 +488,7 @@ final class IslandPanelController {
     field: IslandLayoutSettingField,
     value: Double
   ) -> IslandLayoutSettingsSnapshot {
-    let screenFrame = notch.screen.frame
+    let screenFrame = currentScreen.frame
     let contentSize = currentContentSize()
     let current = layout.frame(contentSize: contentSize, screenFrame: screenFrame)
     var target = current
@@ -304,14 +511,29 @@ final class IslandPanelController {
     layout = layout.applying(frame: target, contentSize: contentSize, screenFrame: screenFrame)
     layoutEditor.update(layout: layout)
     syncSize(force: true)
-    layoutStore.save(layout, displayID: displayID)
+    persistLayout()
     return layoutSettingsSnapshot()
   }
 
   private func toggleAspectRatioFromSettings() -> IslandLayoutSettingsSnapshot {
     layout.isAspectRatioLocked.toggle()
     layoutEditor.update(layout: layout)
-    layoutStore.save(layout, displayID: displayID)
+    persistLayout()
     return layoutSettingsSnapshot()
+  }
+}
+
+private extension CGRect {
+  var area: CGFloat { max(0, width) * max(0, height) }
+
+  func clamped(in screenFrame: CGRect) -> CGRect {
+    let width = min(self.width, screenFrame.width)
+    let height = min(self.height, screenFrame.height)
+    return CGRect(
+      x: min(max(minX, screenFrame.minX), screenFrame.maxX - width),
+      y: min(max(minY, screenFrame.minY), screenFrame.maxY - height),
+      width: width,
+      height: height
+    )
   }
 }

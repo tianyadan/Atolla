@@ -12,6 +12,11 @@ enum IslandLayoutSettingField {
   case left
 }
 
+struct IslandDisplayOption: Identifiable, Equatable, Hashable {
+  let id: String
+  let name: String
+}
+
 struct IslandLayoutSettingsSnapshot {
   var width: Double
   var height: Double
@@ -26,6 +31,9 @@ struct IslandLayoutSettingsSnapshot {
   let horizontalPositionRange: ClosedRange<Double>
   let verticalPositionRange: ClosedRange<Double>
   let isAspectRatioLocked: Bool
+  var displayMode: IslandDisplayMode
+  var displays: [IslandDisplayOption]
+  var selectedDisplayID: String
 
   func value(for field: IslandLayoutSettingField) -> Double {
     switch field {
@@ -60,15 +68,21 @@ final class IslandLayoutSettingsModel: ObservableObject {
   @Published private(set) var snapshot: IslandLayoutSettingsSnapshot
   private let onUpdate: (IslandLayoutSettingField, Double) -> IslandLayoutSettingsSnapshot
   private let onToggleAspectRatio: () -> IslandLayoutSettingsSnapshot
+  private let onChangeMode: (IslandDisplayMode) -> IslandLayoutSettingsSnapshot
+  private let onChangeDisplay: (String) -> IslandLayoutSettingsSnapshot
 
   init(
     snapshot: IslandLayoutSettingsSnapshot,
     onUpdate: @escaping (IslandLayoutSettingField, Double) -> IslandLayoutSettingsSnapshot,
-    onToggleAspectRatio: @escaping () -> IslandLayoutSettingsSnapshot
+    onToggleAspectRatio: @escaping () -> IslandLayoutSettingsSnapshot,
+    onChangeMode: @escaping (IslandDisplayMode) -> IslandLayoutSettingsSnapshot = { _ in snapshot },
+    onChangeDisplay: @escaping (String) -> IslandLayoutSettingsSnapshot = { _ in snapshot }
   ) {
     self.snapshot = snapshot
     self.onUpdate = onUpdate
     self.onToggleAspectRatio = onToggleAspectRatio
+    self.onChangeMode = onChangeMode
+    self.onChangeDisplay = onChangeDisplay
   }
 
   func draftBinding(for field: IslandLayoutSettingField) -> Binding<Double> {
@@ -95,6 +109,26 @@ final class IslandLayoutSettingsModel: ObservableObject {
       }
     )
   }
+
+  func modeBinding() -> Binding<IslandDisplayMode> {
+    Binding(
+      get: { self.snapshot.displayMode },
+      set: { requested in
+        guard requested != self.snapshot.displayMode else { return }
+        self.snapshot = self.onChangeMode(requested)
+      }
+    )
+  }
+
+  func displayBinding() -> Binding<String> {
+    Binding(
+      get: { self.snapshot.selectedDisplayID },
+      set: { requested in
+        guard requested != self.snapshot.selectedDisplayID else { return }
+        self.snapshot = self.onChangeDisplay(requested)
+      }
+    )
+  }
 }
 
 struct IslandLayoutSettingsView: View {
@@ -105,6 +139,36 @@ struct IslandLayoutSettingsView: View {
     VStack(alignment: .leading, spacing: 16) {
       Text("灵动岛布局设置")
         .font(.headline)
+
+      GroupBox("显示模式") {
+        VStack(alignment: .leading, spacing: 8) {
+          Picker("显示模式", selection: model.modeBinding()) {
+            ForEach(IslandDisplayMode.allCases, id: \.self) { mode in
+              Text(mode.title).tag(mode)
+            }
+          }
+          .pickerStyle(.segmented)
+          .labelsHidden()
+
+          Text("\(model.snapshot.displayMode.title)：\(model.snapshot.displayMode.caption)")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 4)
+      }
+
+      if model.snapshot.displays.count > 1 {
+        GroupBox("显示器") {
+          Picker("显示器", selection: model.displayBinding()) {
+            ForEach(model.snapshot.displays) { display in
+              Text(display.name).tag(display.id)
+            }
+          }
+          .labelsHidden()
+          .padding(.top, 4)
+        }
+      }
 
       GroupBox("尺寸") {
         VStack(spacing: 10) {
@@ -154,7 +218,7 @@ struct IslandLayoutSettingsView: View {
     range: ClosedRange<Double>
   ) -> some View {
     HStack(spacing: 10) {
-      Text(title).frame(width: 42, alignment: .leading)
+      Text(title).frame(width: 80, alignment: .leading)
       Slider(
         value: model.draftBinding(for: field),
         in: range,
@@ -182,7 +246,7 @@ struct IslandLayoutSettingsView: View {
 extension NSPanel {
   static func islandLayoutSettingsPanel(contentView: NSView) -> NSPanel {
     let panel = NSPanel(
-      contentRect: NSRect(x: 0, y: 0, width: 430, height: 500),
+      contentRect: NSRect(x: 0, y: 0, width: 430, height: 640),
       styleMask: [.titled, .closable, .utilityWindow],
       backing: .buffered,
       defer: false
