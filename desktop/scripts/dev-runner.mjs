@@ -6,8 +6,8 @@
  *   node scripts/dev-runner.mjs
  *   node scripts/dev-runner.mjs --watch-go
  */
-import { spawn } from 'node:child_process'
-import { existsSync, watch } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, watch } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -44,6 +44,19 @@ function resolveDevUserDataPath() {
 
 const devUserDataPath = resolveDevUserDataPath()
 
+function ensureDevHooks() {
+  const serverDirectory = path.join(repositoryRoot, 'server')
+  const binDirectory = path.join(serverDirectory, 'bin')
+  mkdirSync(binDirectory, { recursive: true })
+  for (const [name, target] of [['avatar-hook', './cmd/avatar-hook'], ['atolla-cli-hook', './cmd/atolla-cli-hook']]) {
+    const result = spawnSync('go', ['build', '-o', path.join(binDirectory, name), target], {
+      cwd: serverDirectory,
+      stdio: 'inherit',
+    })
+    if (result.status !== 0) throw new Error(`${name} 构建失败`)
+  }
+}
+
 function log(message) {
   console.log(`[electron-dev] ${message}`)
 }
@@ -53,13 +66,16 @@ function warn(message) {
 }
 
 const backendManager = createDevBackendManager({
-  start: (userDataPath) => startBackend({
-    paths: resolveRuntimePaths({ isPackaged: false, resourcesPath: '', userDataPath, repositoryRoot }),
-    isPackaged: false,
-    preferredPort: 8080,
-    detached: true,
-    onOutput: (chunk) => process.stdout.write(chunk),
-  }),
+  start: (userDataPath) => {
+    ensureDevHooks()
+    return startBackend({
+      paths: resolveRuntimePaths({ isPackaged: false, resourcesPath: '', userDataPath, repositoryRoot }),
+      isPackaged: false,
+      preferredPort: 8080,
+      detached: true,
+      onOutput: (chunk) => process.stdout.write(chunk),
+    })
+  },
 })
 
 function enqueue(action) {

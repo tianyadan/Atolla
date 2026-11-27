@@ -29,6 +29,7 @@ func (s *Store) ensurePermissionGatewaySchema(ctx context.Context) error {
 		{"action_type", `ALTER TABLE command_audits ADD COLUMN action_type VARCHAR(64) NOT NULL DEFAULT ''`},
 		{"environment", `ALTER TABLE command_audits ADD COLUMN environment VARCHAR(128) NOT NULL DEFAULT ''`},
 		{"risk_score", `ALTER TABLE command_audits ADD COLUMN risk_score DOUBLE NOT NULL DEFAULT 0`},
+		{"duration_ms", `ALTER TABLE command_audits ADD COLUMN duration_ms BIGINT NOT NULL DEFAULT 0`},
 	} {
 		if err := s.addColumnIfMissing(ctx, "command_audits", col.name, col.ddl); err != nil {
 			return err

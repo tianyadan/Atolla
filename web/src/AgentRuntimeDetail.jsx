@@ -65,8 +65,6 @@ export default function AgentRuntimeDetail({
   const contextUsed = Number(context?.used) || 0
   const contextWindow = Number(context?.window) || 0
   const contextPct = contextWindow > 0 ? Math.min(100, Math.round((contextUsed / contextWindow) * 100)) : 0
-  const visibleTools = tools.slice(-8)
-
   if (!open) return null
 
   return (
@@ -78,7 +76,7 @@ export default function AgentRuntimeDetail({
           </span>
           <div>
             <strong>Agent 运行明细</strong>
-            <p>本轮请求、工具调用、性能与上下文信息</p>
+            <p>本轮请求、模型命令、性能与上下文信息</p>
           </div>
           <span className={`ma-runtime-state st-${snapshot?.status || 'empty'}`}>
             {snapshot?.status === 'running' ? '运行中' : snapshot ? '已结束' : '等待任务'}
@@ -98,7 +96,7 @@ export default function AgentRuntimeDetail({
             <div className="ma-runtime-metrics">
               <RuntimeMetric icon="◷" label="请求总耗时" value={fmtDuration(snapshot.durationMs)} />
               <RuntimeMetric icon="◇" label="模型调用轨迹" value={`${snapshot.modelRequests} 次`} hint="CLI 可观测边界" />
-              <RuntimeMetric icon="⌘" label="工具调用次数" value={`${tools.length} 次`} />
+              <RuntimeMetric icon="⌘" label="模型命令次数" value={`${tools.length} 次`} />
               <RuntimeMetric icon="◎" label="Token 消耗" value={fmtTokens(snapshot.totalTokens)} />
               <RuntimeMetric icon="ϟ" label="生成速度" value={snapshot.outputTokens > 0 ? `${snapshot.generationSpeed.toFixed(1)} tokens/s` : '计算中'} />
               <RuntimeMetric icon="⑂" label="并行执行" value={parallelCount > 0 ? `${parallelCount} 路` : '未启用'} />
@@ -106,7 +104,7 @@ export default function AgentRuntimeDetail({
 
             <div className="ma-runtime-tabs" role="tablist" aria-label="运行明细类型">
               <button type="button" role="tab" aria-selected={detailTab === 'tools'} className={detailTab === 'tools' ? 'is-active' : ''} onClick={() => setDetailTab('tools')}>
-                工具调用 <span>{tools.length}</span>
+                模型命令 <span>{tools.length}</span>
               </button>
               <button type="button" role="tab" aria-selected={detailTab === 'llm'} className={detailTab === 'llm' ? 'is-active' : ''} onClick={() => setDetailTab('llm')}>
                 模型调用 <span>{traces.length}</span>
@@ -115,14 +113,14 @@ export default function AgentRuntimeDetail({
 
             {detailTab === 'tools' ? <div className="ma-runtime-grid">
               <section className="ma-runtime-block ma-runtime-tools">
-                <h4>工具执行明细</h4>
-                {visibleTools.length ? (
+                <h4>模型命令执行明细</h4>
+                {tools.length ? (
                   <div className="ma-runtime-tool-scroll">
-                    <div className="ma-runtime-tool-table" role="table" aria-label="工具执行明细">
+                    <div className="ma-runtime-tool-table" role="table" aria-label="模型命令执行明细">
                       <div className="ma-runtime-tool-row is-head" role="row">
-                        <span>工具名称</span><span>调用内容</span><span>状态</span><span>耗时</span><span>时间线</span>
+                        <span>命令类型</span><span>命令内容</span><span>状态</span><span>耗时</span><span>时间线</span>
                       </div>
-                      {visibleTools.map((tool) => (
+                      {tools.map((tool) => (
                         <div className="ma-runtime-tool-row" role="row" key={tool.id} title={tool.summary || tool.name}>
                           <code>{tool.name}</code>
                           <span className="ma-runtime-tool-summary" title={tool.summary || ''}>{tool.summary || '—'}</span>
@@ -133,7 +131,7 @@ export default function AgentRuntimeDetail({
                       ))}
                     </div>
                   </div>
-                ) : <p className="ma-runtime-empty">当前任务尚未调用工具</p>}
+                ) : <p className="ma-runtime-empty">当前任务尚未执行模型命令</p>}
               </section>
 
               <aside className="ma-runtime-side">
@@ -200,7 +198,7 @@ export default function AgentRuntimeDetail({
           <div className="ma-runtime-empty-state">
             <span aria-hidden="true">⌁</span>
             <strong>暂无本轮运行数据</strong>
-            <p>发送任务后，这里会实时展示模型、工具、Token 与上下文明细。</p>
+            <p>发送任务后，这里会实时展示模型命令、Token 与上下文明细。</p>
           </div>
         )
       ) : null}

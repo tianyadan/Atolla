@@ -10,6 +10,15 @@ function assert(cond, msg) {
 }
 
 {
+  const local = [{ role: 'assistant', content: '…', leaderRequestId: 'r1', leaderStage: 'pending' }]
+  for (const stage of ['quick', 'failed']) {
+    const db = [{ id: 7, role: 'assistant', content: '真实结果', leaderRequestId: 'r1', leaderStage: stage }]
+    const got = coalesceChatLog(local, db)
+    assert(got.length === 1 && got[0].content === '真实结果', `${stage} should replace Leader pending bubble`)
+  }
+}
+
+{
   const local = [
     { id: 1, role: 'user', content: 'hi' },
     { id: 2, role: 'assistant', content: '· full answer here that is long enough' },

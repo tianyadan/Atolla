@@ -10,8 +10,11 @@ export default function NotifySettings({ authHeaders, onUnauthorized, active }) 
   const [prefs, setPrefs] = useState({
     task_done: false,
     permission: false,
+    cli_completed: false,
     bark_verified: false,
   })
+  const [cliHooks, setCliHooks] = useState([])
+  const [cliBusy, setCliBusy] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [open, setOpen] = useState(true)
@@ -34,8 +37,10 @@ export default function NotifySettings({ authHeaders, onUnauthorized, active }) 
       setPrefs({
         task_done: !!d.task_done,
         permission: !!d.permission,
+        cli_completed: !!d.cli_completed,
         bark_verified: !!d.bark_verified,
       })
+      await loadCliHooks()
     } catch (e) {
       setErr(String(e.message || e))
     }
@@ -63,6 +68,7 @@ export default function NotifySettings({ authHeaders, onUnauthorized, active }) 
         body: JSON.stringify({
           task_done: next.task_done,
           permission: next.permission,
+          cli_completed: next.cli_completed,
         }),
       })
       if (res.status === 401) {
@@ -74,6 +80,7 @@ export default function NotifySettings({ authHeaders, onUnauthorized, active }) 
       const saved = {
         task_done: !!d.task_done,
         permission: !!d.permission,
+        cli_completed: !!d.cli_completed,
         bark_verified: !!d.bark_verified,
       }
       setPrefs(saved)
@@ -158,6 +165,7 @@ export default function NotifySettings({ authHeaders, onUnauthorized, active }) 
       const verified = {
         task_done: !!d.task_done,
         permission: !!d.permission,
+        cli_completed: !!d.cli_completed,
         bark_verified: true,
       }
       setPrefs(verified)
@@ -178,6 +186,81 @@ export default function NotifySettings({ authHeaders, onUnauthorized, active }) 
   }
 
   const showVerify = !!pendingKey && !prefs.bark_verified
+
+  async function loadCliHooks() {
+    try {
+      const res = await fetch(`${API}/admin/cli-hooks`, { headers: authHeaders() })
+      if (res.status === 401) {
+        onUnauthorized?.()
+        return
+      }
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || `CLI 检测失败(${res.status})`)
+      setCliHooks(Array.isArray(d.items) ? d.items : [])
+    } catch (e) {
+      setErr(String(e.message || e))
+    }
+  }
+
+  async function detectCliHooks() {
+    if (cliBusy) return
+    setCliBusy('detect')
+    setErr('')
+    try {
+      const res = await fetch(`${API}/admin/cli-hooks/detect`, { method: 'POST', headers: authHeaders() })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || `CLI 检测失败(${res.status})`)
+      setCliHooks(Array.isArray(d.items) ? d.items : [])
+    } catch (e) {
+      setErr(String(e.message || e))
+    } finally {
+      setCliBusy('')
+    }
+  }
+
+  async function updateCliHook(provider, enabled) {
+    if (cliBusy) return
+    setCliBusy(provider)
+    setErr('')
+    try {
+      const res = await fetch(`${API}/admin/cli-hooks/${encodeURIComponent(provider)}`, {
+        method: 'PUT',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ enabled }),
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || `保存失败(${res.status})`)
+      setCliHooks((items) => items.map((item) => item.provider === provider ? d : item))
+    } catch (e) {
+      setErr(String(e.message || e))
+      await loadCliHooks()
+    } finally {
+      setCliBusy('')
+    }
+  }
+
+  async function cliAction(provider, action) {
+    if (cliBusy) return
+    setCliBusy(`${provider}:${action}`)
+    setErr('')
+    try {
+      const res = await fetch(`${API}/admin/cli-hooks/${encodeURIComponent(provider)}/${action}`, {
+        method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: '{}',
+      })
+      const d = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(d.error || `操作失败(${res.status})`)
+      if (action === 'repair') setCliHooks((items) => items.map((item) => item.provider === provider ? d : item))
+    } catch (e) {
+      setErr(String(e.message || e))
+    } finally {
+      setCliBusy('')
+    }
+  }
+
+  const cliNames = { codex: 'Codex CLI', claude: 'Claude Code', 'cursor-agent': 'Cursor Agent' }
+  const cliStatus = {
+    available: '可启用', healthy: '运行正常', needs_attention: '需要修复', unsupported: '当前版本不支持', unknown: '待检测',
+  }
 
   return (
     <SettingsFold
@@ -213,6 +296,67 @@ export default function NotifySettings({ authHeaders, onUnauthorized, active }) 
           />
           <span className="slider" />
         </label>
+      </div>
+
+      <div className="notify-cli-section">
+        <div className="notify-cli-heading">
+          <div>
+            <strong>Agent CLI 完成通知</strong>
+            <span>管理 Atolla 外部运行的 CLI；平台内数字员工不会重复推送。</span>
+          </div>
+          <button type="button" className="btn outline" disabled={!!cliBusy} onClick={() => void detectCliHooks()}>
+            {cliBusy === 'detect' ? '检测中…' : '重新检测'}
+          </button>
+        </div>
+        <div className="ma-capsule-row notify-cli-master">
+          <div className="ma-capsule-text">
+            <span className="ma-capsule-label">CLI 任务完成后通知</span>
+          </div>
+          <label className={`auto-switch ma-capsule ${busy ? 'busy' : ''}`}>
+            <input
+              type="checkbox"
+              checked={!!prefs.cli_completed}
+              disabled={busy || otpBusy}
+              onChange={(e) => void toggle('cli_completed', e.target.checked)}
+            />
+            <span className="slider" />
+          </label>
+        </div>
+        <div className="notify-cli-list">
+          {cliHooks.map((item) => (
+            <div className="notify-cli-item" key={item.provider}>
+              <div className="notify-cli-identity">
+                <span className={`notify-cli-dot is-${item.capability_status || 'unknown'}`} />
+                <div>
+                  <strong>{cliNames[item.provider] || item.provider}</strong>
+                  <span title={item.cli_version || item.last_error || ''}>
+                    {item.cli_version || item.last_error || '未检测到版本'}
+                  </span>
+                </div>
+              </div>
+              <div className="notify-cli-actions">
+                <span className={`notify-cli-status is-${item.capability_status || 'unknown'}`}>
+                  {cliStatus[item.capability_status] || cliStatus.unknown}
+                </span>
+                {item.capability_status === 'needs_attention' && item.enabled ? (
+                  <button type="button" className="btn outline" disabled={!!cliBusy} onClick={() => void cliAction(item.provider, 'repair')}>修复</button>
+                ) : null}
+                {item.capability_status === 'healthy' && item.enabled ? (
+                  <button type="button" className="btn outline" disabled={!!cliBusy || !prefs.cli_completed} onClick={() => void cliAction(item.provider, 'test')}>测试</button>
+                ) : null}
+                <label className={`auto-switch ma-capsule ${cliBusy === item.provider ? 'busy' : ''}`}>
+                  <input
+                    type="checkbox"
+                    checked={!!item.enabled}
+                    disabled={!!cliBusy || !item.detected || item.capability_status === 'unsupported'}
+                    onChange={(e) => void updateCliHook(item.provider, e.target.checked)}
+                  />
+                  <span className="slider" />
+                </label>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
 
       {showVerify ? (

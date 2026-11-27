@@ -8,6 +8,7 @@ import { PageShell } from '../components/PageShell'
 import { SettingsIcon } from '../components/SettingsIcon'
 import { useUnlockHeartbeat } from '../hooks/useUnlockHeartbeat'
 import { JellyAvatar } from '../jelly/JellyAvatar'
+import { resolveMirrorAvatarPackRef } from '../jelly/avatarPack'
 import { jellyStateFromAgent, resolveMirrorJellyColor } from '../jelly/jellyColor'
 import {
   agentBusy,
@@ -161,6 +162,8 @@ export function AgentsPage() {
           >
             <JellyAvatar
               className="agent-avatar"
+              instanceId={instanceId}
+              pack={resolveMirrorAvatarPackRef(a)}
               color={resolveMirrorJellyColor(a)}
               size={40}
               state={jellyStateFromAgent(a)}

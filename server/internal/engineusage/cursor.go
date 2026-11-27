@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -60,7 +61,7 @@ func fetchCursor(ctx context.Context) EngineUsage {
 	return out
 }
 
-// MapCursorResponse 将 usage-summary JSON 映射为月度主窗口与可选次级窗口。
+// MapCursorResponse 将 usage-summary JSON 映射为 Auto 与全部用量窗口。
 func MapCursorResponse(raw []byte) (mappedEngine, error) {
 	var root map[string]any
 	if err := json.Unmarshal(raw, &root); err != nil {
@@ -80,39 +81,29 @@ func MapCursorResponse(raw []byte) (mappedEngine, error) {
 		planUsage = asObject(ind["plan"])
 	}
 	if planUsage != nil {
-		var pct int
-		var hasPct bool
-		if v, exists := planUsage["totalPercentUsed"]; exists {
-			pct, hasPct = numberToPercent(v)
-		} else if v, exists := planUsage["total_percent_used"]; exists {
-			pct, hasPct = numberToPercent(v)
-		} else {
-			pct, hasPct = pickPercent(planUsage)
+		resetsAt, resetText := cursorBillingCycleReset(root)
+		// Cursor 的 PercentUsed 字段本身就是百分数，0.08 表示 0.08%，不可按比例再乘 100。
+		if exact, rounded, ok := cursorPlanPercent(planUsage, "autoPercentUsed", "auto_percent_used"); ok {
+			windows = append(windows, UsageWindow{
+				Kind:             "cursor_auto",
+				Label:            "Auto",
+				Hint:             "Auto 模型用量",
+				UsedPercent:      rounded,
+				UsedPercentExact: exact,
+				ResetsAt:         resetsAt,
+				ResetHint:        resetText,
+			})
 		}
-		if hasPct {
-			w := UsageWindow{
-				Kind:        "monthly",
-				Label:       "月度",
-				Hint:        "当前账单周期 included 用量",
-				UsedPercent: pct,
-			}
-			if end, ok := root["billingCycleEnd"].(string); ok && strings.TrimSpace(end) != "" {
-				if t, err := time.Parse(time.RFC3339, strings.TrimSpace(end)); err == nil {
-					w.ResetsAt = t.UTC().Format(time.RFC3339)
-					w.ResetHint = resetHint(t.Unix())
-				}
-			}
-			windows = append(windows, w)
-			if v, exists := planUsage["autoPercentUsed"]; exists {
-				if autoPct, ok := numberToPercent(v); ok && autoPct != pct {
-					windows = append(windows, UsageWindow{
-						Kind:        "session",
-						Label:       "Auto 模型",
-						Hint:        "included 总量中的 Auto 模型占比",
-						UsedPercent: autoPct,
-					})
-				}
-			}
+		if exact, rounded, ok := cursorPlanPercent(planUsage, "totalPercentUsed", "total_percent_used"); ok {
+			windows = append(windows, UsageWindow{
+				Kind:             "cursor_total",
+				Label:            "全部用量",
+				Hint:             "当前账单周期全部用量",
+				UsedPercent:      rounded,
+				UsedPercentExact: exact,
+				ResetsAt:         resetsAt,
+				ResetHint:        resetText,
+			})
 		}
 	}
 	// Cursor 可能在 individualUsage 下新增第三方 API、特定模型（如 Grok）等独立配额。
@@ -122,6 +113,36 @@ func MapCursorResponse(raw []byte) (mappedEngine, error) {
 		return mappedEngine{}, fmt.Errorf("Cursor 响应缺少 individualUsage.plan")
 	}
 	return mappedEngine{Plan: strings.TrimSpace(plan), Windows: windows}, nil
+}
+
+// cursorPlanPercent 保留 Cursor 返回的小数百分比，同时保留整数兼容字段。
+func cursorPlanPercent(obj map[string]any, keys ...string) (float64, int, bool) {
+	for _, key := range keys {
+		value, exists := obj[key]
+		if !exists {
+			continue
+		}
+		exact, ok := numberToFloat(value)
+		if !ok || math.IsNaN(exact) || math.IsInf(exact, 0) {
+			return 0, 0, false
+		}
+		exact = math.Max(0, math.Min(100, exact))
+		return exact, int(math.Round(exact)), true
+	}
+	return 0, 0, false
+}
+
+func cursorBillingCycleReset(root map[string]any) (string, string) {
+	for _, key := range []string{"billingCycleEnd", "billing_cycle_end"} {
+		end, ok := root[key].(string)
+		if !ok || strings.TrimSpace(end) == "" {
+			continue
+		}
+		if parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(end)); err == nil {
+			return parsed.UTC().Format(time.RFC3339), resetHint(parsed.Unix())
+		}
+	}
+	return "", ""
 }
 
 // mapCursorAdditionalWindows 收集 Cursor 返回的扩展额度项；plan 已由主窗口单独处理，避免重复。
@@ -138,31 +159,33 @@ func mapCursorAdditionalWindows(ind map[string]any) []UsageWindow {
 		if obj == nil {
 			continue
 		}
-		pct, ok := pickCursorPercent(obj)
+		exact, pct, ok := pickCursorPercent(obj)
 		if !ok {
 			continue
 		}
 		windows = append(windows, UsageWindow{
-			Kind:        "cursor_" + key,
-			Label:       cursorUsageLabel(key, obj),
-			Hint:        "Cursor 返回的独立用量项",
-			UsedPercent: pct,
+			Kind:             "cursor_" + key,
+			Label:            cursorUsageLabel(key, obj),
+			Hint:             "Cursor 返回的独立用量项",
+			UsedPercent:      pct,
+			UsedPercentExact: exact,
 		})
 	}
 	return windows
 }
 
 // pickCursorPercent 只接受语义明确的百分比字段，避免把金额或 token 数误显示为百分比。
-func pickCursorPercent(obj map[string]any) (int, bool) {
+func pickCursorPercent(obj map[string]any) (float64, int, bool) {
 	for _, key := range []string{
 		"totalPercentUsed", "total_percent_used", "autoPercentUsed", "auto_percent_used",
 		"usedPercent", "used_percent", "percentUsed", "percent_used", "usagePercent", "usage_percent", "percent",
 	} {
 		if value, exists := obj[key]; exists {
-			return numberToPercent(value)
+			exact, rounded, ok := cursorPlanPercent(map[string]any{key: value}, key)
+			return exact, rounded, ok
 		}
 	}
-	return 0, false
+	return 0, 0, false
 }
 
 func cursorUsageLabel(key string, obj map[string]any) string {

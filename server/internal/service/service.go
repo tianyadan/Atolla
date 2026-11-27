@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"atolla/server/config"
 	"atolla/server/internal/agent"
 	"atolla/server/internal/auth"
+	"atolla/server/internal/clihooks"
 	"atolla/server/internal/dbquery"
 	"atolla/server/internal/lanrelay"
 	"atolla/server/internal/notify"
@@ -51,6 +53,7 @@ type Service struct {
 	Reviewer     *permission.Reviewer
 	TestHub      *testsrv.Hub
 	Notify       *notify.Notifier
+	CLIHooks     *clihooks.Manager
 	Sched        *Scheduler
 	Memory       MemoryService
 	WF           *WorkflowEngine
@@ -64,18 +67,23 @@ type Service struct {
 	fileOpenerRun       func(context.Context, string, ...string) error
 	// DispatchClassifier 仅在规则无法归类时调用；不得直接选择执行者。
 	DispatchClassifier DispatchClassificationFallback
+	// 测试可替换 Leader 的只读摘要调用；生产环境使用其配置的引擎。
+	leaderTaskSummaryEngine func(context.Context, *store.ManagedAgent, string, string) (string, error)
 	// remoteBridgeParent cancels when StopRemoteBridge/Shutdown runs.
-	remoteBridgeParent   context.Context
-	remoteBridgeCancel   context.CancelFunc
-	remoteBridgeShutdown sync.Once
+	remoteBridgeParent     context.Context
+	remoteBridgeCancel     context.CancelFunc
+	remoteBridgeShutdown   sync.Once
+	leaderSchedulingCancel context.CancelFunc
+	leaderChatCancel       context.CancelFunc
+	leaderChatWake         chan struct{}
+	// 测试注入轻量回应；真实 CLI 仍必须走无会话、受限回合。
+	leaderQuickEngine  func(context.Context, *store.ManagedAgent, string) (string, int64, int64, error)
+	leaderChatDispatch func(context.Context, *store.LeaderChatRequest) error
 	// CodexContextCollector 允许测试注入临时 sessions 根目录；生产环境使用 ~/.codex/sessions。
 	CodexContextCollector agent.CodexSessionContextCollector
 
 	deployJobOnce sync.Once
 	deployJobs    *deployJobHub
-
-	iosBuildJobOnce sync.Once
-	iosBuildJobs    *iosBuildJobHub
 
 	runMu sync.Mutex
 	runs  map[int64]*managedRun // managed agent 进行中的 Ask
@@ -97,13 +105,24 @@ type Service struct {
 	cloneJobMap    *sync.Map
 	compactPending *sync.Map // convID -> true，Codex JSONL 压缩延后到回复落库后再同步
 	liveAssist     *sync.Map // convID -> *liveAssistantBuf，流式思考在命令前落库
+
+	avatarPackStorageRoot string
+	avatarPackPreviewMu   sync.Mutex
+	avatarPackPreviews    map[string]avatarPackPendingImport
 }
 
 type managedRun struct {
 	cancel context.CancelFunc
+	done   chan struct{}
+	taskID int64
 }
 
 func New(cfg config.Config, st *store.Store) *Service {
+	cliHookBin := strings.TrimSpace(cfg.CLIHookBin)
+	if cliHookBin == "" && strings.TrimSpace(cfg.HookBin) != "" {
+		cliHookBin = filepath.Join(filepath.Dir(cfg.HookBin), "atolla-cli-hook")
+	}
+	homeDir, _ := os.UserHomeDir()
 	svc := &Service{
 		Cfg:                   cfg,
 		Store:                 st,
@@ -114,6 +133,7 @@ func New(cfg config.Config, st *store.Store) *Service {
 		Reviewer:              newReviewer(cfg),
 		TestHub:               testsrv.NewHub(cfg.PermissionWaitSeconds()),
 		Notify:                notify.New(cfg.NotifyScript, cfg.BarkNotify),
+		CLIHooks:              clihooks.NewManager(st, homeDir, cliHookBin, cfg.BackendURL),
 		runs:                  map[int64]*managedRun{},
 		trustedDirs:           map[string]struct{}{},
 		cloneJobMap:           &sync.Map{},
@@ -146,6 +166,11 @@ func New(cfg config.Config, st *store.Store) *Service {
 	svc.ResetStuckManagedAgentsOnBoot(context.Background())
 	svc.BeginWorkflowRecoveryWindow()
 	svc.RepairAgentTaskQueueOnBoot(context.Background())
+	svc.startLeaderScheduling()
+	svc.startLeaderChatWorker()
+	_ = st.CleanupCLIHookEvents(context.Background())
+	// CLI 升级可能清理用户级 Hook；只对平台中仍为开启的适配器做安全对账。
+	go svc.CLIHooks.Reconcile(context.Background())
 	svc.startRemoteBridge(cfg.WorkspaceRoot)
 	// 已显式启用过的 LAN Relay 在重启后恢复；失败仅记录，不能阻断主服务启动。
 	if err := svc.ApplyLanRelayConfig(context.Background()); err != nil {
@@ -231,12 +256,10 @@ func (s *Service) HandlePermissionRequest(ctx context.Context, tool string, inpu
 	action.RulesPrompt = rulesPrompt
 	action.PolicyNote = policyNote
 	action.ContextSnippet = s.permissionContextSnippet(ctx, convID)
-	netPatterns, _ := s.Store.ListNetworkAllowlistPatterns(ctx)
 	opt := permission.EvaluateOpts{
 		Policy:           agentPolicy,
 		ServerControl:    s.LoadServerControlPolicy(ctx, lookupID),
 		AllowAllExceptRm: s.Perms.IsAllowAllExceptRm(convID),
-		NetworkPatterns:  netPatterns,
 	}
 	pd := s.Gateway.Evaluate(ctx, action, opt)
 	// 用归一化后的动作摘要：Cursor 的 Shell 已映射为 Bash，并带上完整 command。
@@ -254,13 +277,13 @@ func (s *Service) HandlePermissionRequest(ctx context.Context, tool string, inpu
 		s.recordPerm(ctx, convID, action, pd, "deny", by, summary, pd.Reason)
 		return permission.Decision{Behavior: permission.Deny, Reason: pd.Reason}
 	}
-	// 前台访客会话：规则 + JEVOS 之后不再人工，REVIEW 直接拒绝。
-	if isVisitor, _ := s.Store.ConversationHasVisitor(ctx, convID); isVisitor {
+	// Siri 没有可承接人工审批的交互界面：规则 + JEVOS 之后，REVIEW 直接拒绝。
+	if owner == "siri" {
 		reason := pd.Reason
 		if reason == "" {
-			reason = "前台对话不支持人工授权"
+			reason = "Siri 对话不支持人工授权"
 		} else {
-			reason = "前台对话不支持人工授权 · " + reason
+			reason = "Siri 对话不支持人工授权 · " + reason
 		}
 		s.recordPerm(ctx, convID, action, pd, "deny", "system", summary, reason)
 		return permission.Decision{Behavior: permission.Deny, Reason: reason}
@@ -273,9 +296,6 @@ func (s *Service) HandlePermissionRequest(ctx context.Context, tool string, inpu
 		}
 		pd.DecidedBy = "system"
 		pd.Reason = reason
-		if pd.RuleID == "network_allowlist_confirm" {
-			s.persistNetworkHostAllow(ctx, action, lookupID)
-		}
 		s.Perms.AutoApprove(tool, summary, reason, convID, owner)
 		s.recordPerm(ctx, convID, action, pd, "allow", "system", summary, reason)
 		_ = s.Store.InsertAutoApproveAudit(ctx, lookupID, convID, tool, summary, reason)
@@ -294,9 +314,6 @@ func (s *Service) HandlePermissionRequest(ctx context.Context, tool string, inpu
 			}
 			pd.DecidedBy = "ai"
 			pd.Reason = reason
-			if pd.RuleID == "network_allowlist_confirm" {
-				s.persistNetworkHostAllow(ctx, action, lookupID)
-			}
 			s.Perms.AutoApprove(tool, summary, reason, convID, owner)
 			s.recordPerm(ctx, convID, action, pd, "allow", "ai", summary, reason)
 			return permission.Decision{Behavior: permission.Allow, Reason: reason}
@@ -325,57 +342,10 @@ func (s *Service) HandlePermissionRequest(ctx context.Context, tool string, inpu
 		}
 	} else if out.SessionAllow {
 		_ = s.Gateway.RememberSession(action)
-		if pd.RuleID == "network_allowlist_confirm" {
-			if host := permission.ExtractNetworkHost(action); host != "" {
-				_ = s.Gateway.RememberSession(permission.NetworkHostAction(action, host))
-			}
-		}
-	}
-	if decision == "allow" && pd.RuleID == "network_allowlist_confirm" {
-		s.persistNetworkHostAllow(ctx, action, lookupID)
 	}
 	pd.DecidedBy = permission.DecidedByHuman
 	s.recordPerm(ctx, convID, action, pd, decision, hby, summary, note)
 	return out
-}
-
-// persistNetworkHostAllow writes confirmed host into allowlist and syncs home CLI configs.
-func (s *Service) persistNetworkHostAllow(ctx context.Context, action permission.ToolAction, agentID int64) {
-	host := permission.ExtractNetworkHost(action)
-	if host == "" {
-		return
-	}
-	pat, err := permission.NormalizeAllowlistPattern(host)
-	if err != nil {
-		return
-	}
-	_ = s.Store.UpsertNetworkAllowlistPattern(ctx, pat, "agent", agentID)
-	s.SyncNetworkAllowlistToHome(ctx)
-}
-
-// SyncNetworkAllowlistToHome writes current DB patterns into Cursor/Claude/Codex home configs.
-func (s *Service) SyncNetworkAllowlistToHome(ctx context.Context) agent.HomeSyncResult {
-	patterns, err := s.Store.ListNetworkAllowlistPatterns(ctx)
-	if err != nil {
-		return agent.HomeSyncResult{Errors: []string{err.Error()}}
-	}
-	return agent.SyncHomeNetworkAllowlist(patterns)
-}
-
-// ListNetworkAllowlistPatterns exposes patterns for gateway/tests.
-func (s *Service) ReplaceNetworkAllowlistAndSync(ctx context.Context, patterns []string) (agent.HomeSyncResult, error) {
-	clean := make([]string, 0, len(patterns))
-	for _, p := range patterns {
-		n, err := permission.NormalizeAllowlistPattern(p)
-		if err != nil {
-			return agent.HomeSyncResult{}, err
-		}
-		clean = append(clean, n)
-	}
-	if err := s.Store.ReplaceNetworkAllowlist(ctx, clean); err != nil {
-		return agent.HomeSyncResult{}, err
-	}
-	return s.SyncNetworkAllowlistToHome(ctx), nil
 }
 
 func riskFromScore(score float64) string {
@@ -428,11 +398,11 @@ func (s *Service) recordPerm(ctx context.Context, convID int64, a permission.Too
 }
 
 // recordCommand 写入审计表 + 对话消息 + SSE 广播(允许与拒绝均记录)。
-func (s *Service) recordCommand(ctx context.Context, convID int64, tool, cmd, decision, by, risk, meaning, note string) {
-	s.recordCommandEx(ctx, convID, tool, cmd, decision, by, risk, meaning, note, permission.ToolAction{}, 0)
+func (s *Service) recordCommand(ctx context.Context, convID int64, tool, cmd, decision, by, risk, meaning, note string, durationMS ...int64) {
+	s.recordCommandEx(ctx, convID, tool, cmd, decision, by, risk, meaning, note, permission.ToolAction{}, 0, durationMS...)
 }
 
-func (s *Service) recordCommandEx(ctx context.Context, convID int64, tool, cmd, decision, by, risk, meaning, note string, a permission.ToolAction, riskScore float64) {
+func (s *Service) recordCommandEx(ctx context.Context, convID int64, tool, cmd, decision, by, risk, meaning, note string, a permission.ToolAction, riskScore float64, durations ...int64) {
 	cmd = strings.TrimSpace(cmd)
 	if cmd == "" && tool != "Bash" {
 		cmd = tool
@@ -443,6 +413,10 @@ func (s *Service) recordCommandEx(ctx context.Context, convID int64, tool, cmd, 
 	agentID, _ := s.Store.ConversationAgentID(ctx, convID)
 	if a.AgentID > 0 {
 		agentID = a.AgentID
+	}
+	durationMS := int64(0)
+	if len(durations) > 0 && durations[0] > 0 {
+		durationMS = durations[0]
 	}
 	_, _ = s.Store.InsertCommandAudit(ctx, &store.CommandAudit{
 		ConversationID: convID,
@@ -458,6 +432,7 @@ func (s *Service) recordCommandEx(ctx context.Context, convID int64, tool, cmd, 
 		ActionType:     a.ActionType,
 		Environment:    a.Environment,
 		RiskScore:      riskScore,
+		DurationMS:     durationMS,
 	})
 	status := "ok"
 	if decision != "allow" {

@@ -182,6 +182,7 @@ func (s *Store) ensureAgentAskAuditSchema(ctx context.Context) error {
 		  agent_id          BIGINT        NOT NULL,
 		  conversation_id   BIGINT        NOT NULL DEFAULT 0,
 		  user_message_id   BIGINT        NOT NULL DEFAULT 0,
+		  task_id           BIGINT        NOT NULL DEFAULT 0,
 		  source            VARCHAR(16)   NOT NULL DEFAULT 'admin',
 		  engine            VARCHAR(32)   NOT NULL DEFAULT 'unknown',
 		  status            VARCHAR(20)   NOT NULL DEFAULT 'processing',
@@ -199,6 +200,9 @@ func (s *Store) ensureAgentAskAuditSchema(ctx context.Context) error {
 		  KEY idx_aal_started (started_at),
 		  KEY idx_aal_status_started (status, started_at)
 		) ENGINE=InnoDB`); err != nil {
+		return err
+	}
+	if err := s.addColumnIfMissing(ctx, "agent_ask_logs", "task_id", `ALTER TABLE agent_ask_logs ADD COLUMN task_id BIGINT NOT NULL DEFAULT 0`); err != nil {
 		return err
 	}
 	if err := s.execDDL(ctx, `
@@ -282,7 +286,7 @@ func (s *Store) ensureAgentAskAuditSchema(ctx context.Context) error {
 }
 
 // BeginAgentAskLog 用户消息落库后创建 processing 行。
-func (s *Store) BeginAgentAskLog(ctx context.Context, agentID, convID, userMsgID int64, source, engine string) (int64, error) {
+func (s *Store) BeginAgentAskLog(ctx context.Context, agentID, convID, userMsgID int64, source, engine string, taskIDs ...int64) (int64, error) {
 	// 轨迹含 Prompt/输出正文，只保留 7 天；清理失败不阻断主任务。
 	_, _ = s.PurgeAgentLLMInvocations(ctx, time.Now().Add(-agentLLMTraceRetention))
 	source = strings.TrimSpace(source)
@@ -290,11 +294,15 @@ func (s *Store) BeginAgentAskLog(ctx context.Context, agentID, convID, userMsgID
 		source = AgentAskSourceAdmin
 	}
 	engine = normalizeTokenUsageEngine(engine)
+	taskID := int64(0)
+	if len(taskIDs) > 0 && taskIDs[0] > 0 {
+		taskID = taskIDs[0]
+	}
 	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO agent_ask_logs
-		  (agent_id, conversation_id, user_message_id, source, engine, status, started_at)
-		VALUES (?,?,?,?,?,?,NOW())`,
-		agentID, convID, userMsgID, source, engine, AgentAskStatusProcessing)
+		  (agent_id, conversation_id, user_message_id, task_id, source, engine, status, started_at)
+		VALUES (?,?,?,?,?,?,?,NOW())`,
+		agentID, convID, userMsgID, taskID, source, engine, AgentAskStatusProcessing)
 	if err != nil {
 		return 0, err
 	}
@@ -634,7 +642,7 @@ func (s *Store) LatestAgentAskRuntimeDetail(ctx context.Context, agentID int64) 
 		end = out.FinishedAt.Add(time.Second)
 	}
 	cmdRows, err := s.db.QueryContext(ctx, `
-		SELECT id, tool_name, command_text, decision, created_at
+		SELECT id, tool_name, command_text, decision, IFNULL(duration_ms,0), created_at
 		FROM command_audits
 		WHERE agent_id=? AND created_at>=? AND created_at<=?
 		ORDER BY id`, out.AgentID, out.StartedAt.Add(-time.Second), end)
@@ -647,7 +655,7 @@ func (s *Store) LatestAgentAskRuntimeDetail(ctx context.Context, agentID int64) 
 	for cmdRows.Next() {
 		var tool AgentAskToolCall
 		var decision string
-		if err := cmdRows.Scan(&tool.ID, &tool.ToolName, &tool.Summary, &decision, &tool.CreatedAt); err != nil {
+		if err := cmdRows.Scan(&tool.ID, &tool.ToolName, &tool.Summary, &decision, &tool.DurationMs, &tool.CreatedAt); err != nil {
 			return nil, err
 		}
 		tool.ID = -tool.ID // 与 agent_ask_tool_calls 的 ID 隔离，避免前端 key 冲突。

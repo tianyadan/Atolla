@@ -1,6 +1,6 @@
 {
   "name": "atolla-desktop",
-  "version": "0.6.11",
+  "version": "0.7.0",
   "description": "Atolla desktop application for macOS Apple Silicon",
   "author": "Atolla",
   "private": true,

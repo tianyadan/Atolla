@@ -9,19 +9,7 @@ import (
 
 var urlInCommandRe = regexp.MustCompile(`(?i)https?://[^\s'"\\]+`)
 
-// NetworkHostAction builds a session-grantable action keyed by hostname.
-func NetworkHostAction(base ToolAction, host string) ToolAction {
-	host = strings.ToLower(strings.TrimSpace(host))
-	a := base
-	a.ActionType = ActionNetworkRead
-	a.ToolName = "NetworkHost"
-	a.Command = host
-	a.argv = []string{"NETWORK_HOST", host}
-	a.Args = map[string]any{"host": host}
-	return a
-}
-
-// IsNetworkToolAction reports whether this action needs domain allowlist checks.
+// IsNetworkToolAction reports whether this action needs network permission checks.
 func IsNetworkToolAction(a ToolAction) bool {
 	if a.ActionType == ActionNetworkRead || a.ActionType == ActionNetworkWrite {
 		return true
@@ -95,68 +83,3 @@ func looksLikeHostname(h string) bool {
 	}
 	return strings.Contains(h, ".")
 }
-
-// HostMatchesAllowlist checks exact host or *.domain wildcards.
-func HostMatchesAllowlist(host string, patterns []string) bool {
-	host = strings.ToLower(strings.TrimSpace(host))
-	if host == "" {
-		return false
-	}
-	for _, p := range patterns {
-		p = strings.ToLower(strings.TrimSpace(p))
-		if p == "" {
-			continue
-		}
-		if p == host {
-			return true
-		}
-		if strings.HasPrefix(p, "*.") {
-			suf := strings.TrimPrefix(p, "*")
-			if strings.HasSuffix(host, suf) || host == strings.TrimPrefix(p, "*.") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// NormalizeAllowlistPattern validates and normalizes a user/agent pattern.
-// Rejects empty, private IPs, and link-local / metadata hosts.
-func NormalizeAllowlistPattern(raw string) (string, error) {
-	p := strings.ToLower(strings.TrimSpace(raw))
-	p = strings.TrimPrefix(p, "https://")
-	p = strings.TrimPrefix(p, "http://")
-	p = strings.Split(p, "/")[0]
-	p = strings.Split(p, ":")[0]
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return "", errPattern("empty pattern")
-	}
-	check := p
-	if strings.HasPrefix(p, "*.") {
-		check = strings.TrimPrefix(p, "*.")
-		if check == "" || strings.Contains(check, "*") {
-			return "", errPattern("invalid wildcard")
-		}
-	} else if strings.Contains(p, "*") {
-		return "", errPattern("invalid wildcard")
-	}
-	if ip := net.ParseIP(check); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-			return "", errPattern("private or link-local IP not allowed")
-		}
-		if check == "169.254.169.254" {
-			return "", errPattern("metadata IP not allowed")
-		}
-	}
-	if check == "localhost" || strings.HasSuffix(check, ".local") {
-		return "", errPattern("local hostnames not allowed")
-	}
-	return p, nil
-}
-
-type patternError string
-
-func (e patternError) Error() string { return string(e) }
-
-func errPattern(msg string) error { return patternError(msg) }

@@ -7,5 +7,6 @@ export function sameChatTranscriptProps(a, b) {
     && a.authHeaders === b.authHeaders
     && a.onOpenImage === b.onOpenImage
     && a.onRestoreMessage === b.onRestoreMessage
+    && a.onOpenTaskConversation === b.onOpenTaskConversation
     && a.restoredMessageKeys === b.restoredMessageKeys
 }

@@ -1,23 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   clearToken,
   confirmNotifyBarkVerify,
-  fetchJevosSettings,
+  detectCLIHooks,
+  fetchCLIHooks,
   fetchNotifyPrefs,
-  installJevos,
+  repairCLIHook,
   sendNotifyBarkVerify,
-  setJevosEnabled,
-  uninstallJevos,
+  updateCLIHook,
   updateNotifyPrefs,
-  type JevosSettings,
+  type CLIHookAdapter,
   type NotifyPrefs,
 } from '../api'
 import { PageShell } from '../components/PageShell'
 import { useUnlockHeartbeat } from '../hooks/useUnlockHeartbeat'
 import { useLocale } from '../i18n/useLocale'
 
-/** 实例内设置：通知 + JEV（数字人对话相关，与全局「中继/版本」分离） */
+/** 实例内设置：仅管理该电脑的通知偏好。 */
 export function InstanceSettingsPage() {
   const { instanceId = '' } = useParams()
   const [searchParams] = useSearchParams()
@@ -28,22 +28,14 @@ export function InstanceSettingsPage() {
 
   const [prefs, setPrefs] = useState<NotifyPrefs | null>(null)
   const [prefsBusy, setPrefsBusy] = useState(false)
+  const [cliHooks, setCLIHooks] = useState<CLIHookAdapter[]>([])
+  const [cliBusy, setCLIBusy] = useState('')
   /** 未验证时点开开关，暂存待开启项 */
   const [pendingPref, setPendingPref] = useState<keyof NotifyPrefs | null>(null)
   const [otpCode, setOtpCode] = useState('')
   const [otpBusy, setOtpBusy] = useState(false)
   const [otpCooldown, setOtpCooldown] = useState(0)
-  const [jev, setJev] = useState<JevosSettings | null>(null)
-  const [jevBusy, setJevBusy] = useState(false)
-  const [pick, setPick] = useState('')
-	const [chinaMirror, setChinaMirror] = useState(false)
-	const [jevSlow, setJevSlow] = useState(false)
-	const [installFailed, setInstallFailed] = useState(false)
-	const slowTimerRef = useRef<number | null>(null)
-  /** 点击「安装」后再展开下载列表 */
-  const [showPkgList, setShowPkgList] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  const [okMsg, setOkMsg] = useState<string | null>(null)
 
   /** 401/403 时退回 */
   function handleAuth(e: unknown) {
@@ -65,29 +57,19 @@ export function InstanceSettingsPage() {
     if (!instanceId) return
     setErr(null)
     try {
-      const [p, j] = await Promise.all([
-        fetchNotifyPrefs(instanceId),
-        fetchJevosSettings(instanceId, { force: true }),
-      ])
-      setPrefs(p)
-      setJev(j)
-      if (!pick) {
-        const rec = (j.packages || []).find((x) => x.recommended)
-        setPick(rec?.id || j.packages?.[0]?.id || '')
-      }
+      const [nextPrefs, hooks] = await Promise.all([fetchNotifyPrefs(instanceId), fetchCLIHooks(instanceId)])
+      setPrefs(nextPrefs)
+      setCLIHooks(hooks.items || [])
     } catch (e) {
       if (!handleAuth(e)) setErr(e instanceof Error ? e.message : '加载失败')
     }
+    // handleAuth 只处理鉴权跳转，不随渲染变化重新发起读取。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instanceId])
 
   useEffect(() => {
     void load()
   }, [load])
-
-	useEffect(() => () => {
-	  if (slowTimerRef.current != null) window.clearTimeout(slowTimerRef.current)
-	}, [])
 
   useEffect(() => {
     if (otpCooldown <= 0) return undefined
@@ -96,7 +78,7 @@ export function InstanceSettingsPage() {
   }, [otpCooldown])
 
   /** 关闭直接保存；开启且未验证则进入验码。 */
-  async function togglePref(key: 'task_done' | 'permission', next: boolean) {
+  async function togglePref(key: 'task_done' | 'permission' | 'cli_completed', next: boolean) {
     if (!prefs || !instanceId || prefsBusy || otpBusy) return
     if (next && !prefs.bark_verified) {
       setPendingPref(key)
@@ -151,7 +133,7 @@ export function InstanceSettingsPage() {
       const key = pendingPref
       setPendingPref(null)
       setOtpCode('')
-      if (key === 'task_done' || key === 'permission') {
+      if (key === 'task_done' || key === 'permission' || key === 'cli_completed') {
         next = await updateNotifyPrefs(instanceId, { ...next, [key]: true })
         setPrefs(next)
       }
@@ -162,100 +144,57 @@ export function InstanceSettingsPage() {
     }
   }
 
-  /** JEV 胶囊 */
-  async function toggleJev(next: boolean) {
-    if (!instanceId || jevBusy) return
-    const prev = jev
-    setJev(prev ? { ...prev, enabled: next } : prev)
-    setJevBusy(true)
-    setErr(null)
-    setOkMsg(null)
-    try {
-      const st = await setJevosEnabled(instanceId, next)
-      setJev(st)
-      setOkMsg(next ? 'JEV 已开启' : 'JEV 已关闭')
-    } catch (e) {
-      setJev(prev)
-      if (!handleAuth(e)) setErr(e instanceof Error ? e.message : 'JEV 开关失败')
-    } finally {
-      setJevBusy(false)
-    }
-  }
-
-  /** 下载安装（在电脑本机执行，可能较久） */
-  async function onInstall() {
-    if (!instanceId || !pick || jevBusy) return
-    setJevBusy(true)
-    setErr(null)
-    setOkMsg('正在电脑上下载安装（约 600MB），请保持电脑在线…')
-	setJevSlow(false)
-	setInstallFailed(false)
-	slowTimerRef.current = window.setTimeout(() => setJevSlow(true), 120_000)
-    try {
-	  const st = await installJevos(instanceId, pick, chinaMirror)
-      setJev(st)
-      setShowPkgList(false)
-      setOkMsg('安装完成，请打开上方胶囊启用')
-    } catch (e) {
-      if (!handleAuth(e)) setErr(e instanceof Error ? e.message : '安装失败')
-	  setInstallFailed(true)
-      setOkMsg(null)
-    } finally {
-	  if (slowTimerRef.current != null) window.clearTimeout(slowTimerRef.current)
-	  slowTimerRef.current = null
-	  setJevSlow(false)
-      setJevBusy(false)
-    }
-  }
-
-  /** 卸载平台安装的 JEV */
-  async function onUninstall() {
-    if (!instanceId || jevBusy) return
-    if (!window.confirm('确认卸载电脑上的平台 JEV？将停止常驻并归档安装目录。')) return
-    setJevBusy(true)
-    setErr(null)
-    setOkMsg('正在卸载…')
-    try {
-      const st = await uninstallJevos(instanceId)
-      setJev(st)
-      setShowPkgList(false)
-      setOkMsg(st.detail || '已卸载')
-    } catch (e) {
-      if (!handleAuth(e)) setErr(e instanceof Error ? e.message : '卸载失败')
-      setOkMsg(null)
-    } finally {
-      setJevBusy(false)
-    }
-  }
-
-  const canCapsule = !!(jev?.installed || jev?.healthy)
   /** Prefer agents list over removed「功能」hub */
   const agentsPath = `/instances/${encodeURIComponent(instanceId)}/agents`
   const backTo = fromSettings ? '/settings/preferences' : agentsPath
 
+  async function onDetectCLIHooks() {
+    if (!instanceId || cliBusy) return
+    setCLIBusy('detect')
+    setErr(null)
+    try {
+      setCLIHooks((await detectCLIHooks(instanceId)).items || [])
+    } catch (e) {
+      if (!handleAuth(e)) setErr(e instanceof Error ? e.message : 'CLI 检测失败')
+    } finally {
+      setCLIBusy('')
+    }
+  }
+
+  async function onToggleCLIHook(provider: string, enabled: boolean) {
+    if (!instanceId || cliBusy) return
+    setCLIBusy(provider)
+    setErr(null)
+    try {
+      const saved = await updateCLIHook(instanceId, provider, enabled)
+      setCLIHooks((items) => items.map((item) => item.provider === provider ? saved : item))
+    } catch (e) {
+      if (!handleAuth(e)) setErr(e instanceof Error ? e.message : '保存失败')
+    } finally {
+      setCLIBusy('')
+    }
+  }
+
+  async function onRepairCLIHook(provider: string) {
+    if (!instanceId || cliBusy) return
+    setCLIBusy(`${provider}:repair`)
+    setErr(null)
+    try {
+      const saved = await repairCLIHook(instanceId, provider)
+      setCLIHooks((items) => items.map((item) => item.provider === provider ? saved : item))
+    } catch (e) {
+      if (!handleAuth(e)) setErr(e instanceof Error ? e.message : '修复失败')
+    } finally {
+      setCLIBusy('')
+    }
+  }
+
   return (
     <PageShell title={t('instance.settings')} backTo={backTo}>
       {err ? <p className="error-banner">{err}</p> : null}
-      {okMsg ? <p className="ok-banner">{okMsg}</p> : null}
-	  {jevSlow ? (
-		<p
-		  style={{
-			margin: '0 0 12px',
-			padding: '10px 12px',
-			border: '1px solid #e8c784',
-			borderRadius: 12,
-			background: '#fff8e8',
-			color: '#8a5a12',
-			fontSize: 13,
-			lineHeight: 1.5,
-		  }}
-		>
-		  安装已超过 2 分钟，大模型仍在下载。可继续等待；若最终超时，开启镜像源后重试。
-		</p>
-	  ) : null}
 
       <h2 className="settings-section-title">{t('settings.notify')}</h2>
-      <div className="settings-block">
+      <div className="settings-block settings-notify-block">
         <label className="settings-row settings-toggle-row">
           <span>
             <span className="settings-label">{t('settings.notify.taskDone')}</span>
@@ -270,6 +209,50 @@ export function InstanceSettingsPage() {
             <span />
           </span>
         </label>
+        <label className="settings-row settings-toggle-row">
+          <span><span className="settings-label">CLI 任务完成通知</span></span>
+          <span className={`settings-switch${prefsBusy || otpBusy ? ' busy' : ''}`}>
+            <input
+              type="checkbox"
+              checked={!!prefs?.cli_completed}
+              disabled={prefsBusy || otpBusy || !prefs}
+              onChange={(e) => void togglePref('cli_completed', e.target.checked)}
+            />
+            <span />
+          </span>
+        </label>
+        <div className="settings-row" style={{ display: 'block' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <span className="settings-label">Agent CLI Hook</span>
+            <button type="button" className="btn outline" disabled={!!cliBusy} onClick={() => void onDetectCLIHooks()}>
+              {cliBusy === 'detect' ? '检测中…' : '重新检测'}
+            </button>
+          </div>
+          <div style={{ marginTop: 8 }}>
+            {cliHooks.map((item) => (
+              <div key={item.provider} style={{ minHeight: 48, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <span>
+                  <span className="settings-label">{{ codex: 'Codex CLI', claude: 'Claude Code', 'cursor-agent': 'Cursor Agent' }[item.provider] || item.provider}</span>
+                  <small style={{ display: 'block', opacity: 0.62 }}>{item.cli_version || item.last_error || item.capability_status}</small>
+                </span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {item.capability_status === 'needs_attention' && item.enabled ? (
+                    <button type="button" className="btn outline" disabled={!!cliBusy} onClick={() => void onRepairCLIHook(item.provider)}>修复</button>
+                  ) : null}
+                  <span className={`settings-switch${cliBusy ? ' busy' : ''}`}>
+                    <input
+                      type="checkbox"
+                      checked={!!item.enabled}
+                      disabled={!!cliBusy || !item.detected || item.capability_status === 'unsupported'}
+                      onChange={(e) => void onToggleCLIHook(item.provider, e.target.checked)}
+                    />
+                    <span />
+                  </span>
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
         <label className="settings-row settings-toggle-row">
           <span>
             <span className="settings-label">{t('settings.notify.permission')}</span>
@@ -344,219 +327,6 @@ export function InstanceSettingsPage() {
         ) : null}
       </div>
 
-      <h2 className="settings-section-title">JEV</h2>
-      <p className="settings-section-hint">
-        本机 AI 风险审核引擎。开启后数字人才可使用「自动审核」。安装在电脑端执行。
-      </p>
-      <div className="settings-block">
-        <label className="settings-row settings-toggle-row">
-          <span>
-            <span className="settings-label">
-              {jev?.enabled && jev?.healthy ? (
-                <span className="engine-dot ok" style={{ marginRight: 8, verticalAlign: 'middle' }} />
-              ) : null}
-              JEV 常驻
-            </span>
-            <span className="settings-hint">{jev?.detail || '加载中…'}</span>
-            {jev?.release_tag ? (
-              <span className="settings-hint"> · {jev.release_tag}</span>
-            ) : null}
-          </span>
-          {canCapsule ? (
-            <span className={`settings-switch${jevBusy ? ' busy' : ''}`}>
-              <input
-                type="checkbox"
-                checked={!!jev?.enabled}
-                disabled={jevBusy || !jev}
-                onChange={(e) => void toggleJev(e.target.checked)}
-              />
-              <span />
-            </span>
-          ) : (
-            <button
-              type="button"
-              className="btn primary"
-              disabled={jevBusy}
-              onClick={() => setShowPkgList(true)}
-            >
-              安装
-            </button>
-          )}
-        </label>
-
-        {!jev?.installed && showPkgList ? (
-          <div style={{ marginTop: 12 }}>
-            <p className="settings-hint" style={{ marginBottom: 8 }}>
-              选择平台包（运行时 + 模型约 620MB，由电脑下载）：
-            </p>
-            <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {(jev?.packages || []).map((p) => (
-                <li key={p.id}>
-                  <label
-                    style={{
-                      display: 'flex',
-                      gap: 10,
-                      padding: '10px 12px',
-                      borderRadius: 10,
-                      border:
-                        pick === p.id
-                          ? '1px solid var(--accent, #2f65f6)'
-                          : '1px solid var(--border)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <input
-                      type="radio"
-                      name="jev-pkg"
-                      checked={pick === p.id}
-                      disabled={jevBusy}
-                      onChange={() => setPick(p.id)}
-                    />
-                    <span>
-                      <strong>{p.name}</strong>
-                      {p.recommended ? <em style={{ marginLeft: 8, opacity: 0.7 }}>推荐</em> : null}
-                      <br />
-                      <span className="settings-hint">{p.size_hint || p.id}</span>
-                    </span>
-                  </label>
-                </li>
-              ))}
-            </ul>
-			<label
-			  className="settings-row settings-toggle-row"
-			  style={{ marginTop: 12, border: '1px solid var(--border)', borderRadius: 12 }}
-			>
-			  <span>
-				<span className="settings-label">中国大陆网络：使用镜像源</span>
-				<span className="settings-hint">优先从 GitHub 镜像下载，失败时自动回退官方源</span>
-			  </span>
-			  <span className={`settings-switch${jevBusy ? ' busy' : ''}`}>
-				<input
-				  type="checkbox"
-				  checked={chinaMirror}
-				  disabled={jevBusy}
-				  onChange={(e) => setChinaMirror(e.target.checked)}
-				/>
-				<span />
-			  </span>
-			</label>
-            <div style={{ marginTop: 12, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn primary"
-                disabled={jevBusy || !pick}
-                onClick={() => void onInstall()}
-              >
-				{jevBusy ? '安装中…' : installFailed ? '重试安装' : '下载并安装'}
-              </button>
-              <button
-                type="button"
-                className="btn outline"
-                disabled={jevBusy}
-                onClick={() => setShowPkgList(false)}
-              >
-                取消
-              </button>
-            </div>
-          </div>
-        ) : null}
-
-        <div style={{ marginTop: 12, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="btn outline" disabled={jevBusy} onClick={() => void load()}>
-            重新检测
-          </button>
-          {jev?.installed ? (
-            <button
-              type="button"
-              className="btn outline"
-              disabled={jevBusy}
-              onClick={() => setShowPkgList(true)}
-            >
-              重新安装
-            </button>
-          ) : null}
-          {jev?.can_uninstall || jev?.installed ? (
-            <button type="button" className="btn outline" disabled={jevBusy} onClick={() => void onUninstall()}>
-              卸载
-            </button>
-          ) : null}
-        </div>
-
-        {jev?.installed && showPkgList ? (
-          <div style={{ marginTop: 12 }}>
-            <p className="settings-hint" style={{ marginBottom: 8 }}>
-              选择平台包以重新安装：
-            </p>
-            <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {(jev?.packages || []).map((p) => (
-                <li key={p.id}>
-                  <label
-                    style={{
-                      display: 'flex',
-                      gap: 10,
-                      padding: '10px 12px',
-                      borderRadius: 10,
-                      border:
-                        pick === p.id
-                          ? '1px solid var(--accent, #2f65f6)'
-                          : '1px solid var(--border)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <input
-                      type="radio"
-                      name="jev-pkg-re"
-                      checked={pick === p.id}
-                      disabled={jevBusy}
-                      onChange={() => setPick(p.id)}
-                    />
-                    <span>
-                      <strong>{p.name}</strong>
-                      {p.recommended ? <em style={{ marginLeft: 8, opacity: 0.7 }}>推荐</em> : null}
-                    </span>
-                  </label>
-                </li>
-              ))}
-            </ul>
-			<label
-			  className="settings-row settings-toggle-row"
-			  style={{ marginTop: 12, border: '1px solid var(--border)', borderRadius: 12 }}
-			>
-			  <span>
-				<span className="settings-label">中国大陆网络：使用镜像源</span>
-				<span className="settings-hint">优先从 GitHub 镜像下载，失败时自动回退官方源</span>
-			  </span>
-			  <span className={`settings-switch${jevBusy ? ' busy' : ''}`}>
-				<input
-				  type="checkbox"
-				  checked={chinaMirror}
-				  disabled={jevBusy}
-				  onChange={(e) => setChinaMirror(e.target.checked)}
-				/>
-				<span />
-			  </span>
-			</label>
-            <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
-              <button
-                type="button"
-                className="btn primary"
-                disabled={jevBusy || !pick}
-                onClick={() => void onInstall()}
-              >
-				{jevBusy ? '安装中…' : installFailed ? '重试安装' : '下载并安装'}
-              </button>
-              <button
-                type="button"
-                className="btn outline"
-                disabled={jevBusy}
-                onClick={() => setShowPkgList(false)}
-              >
-                取消
-              </button>
-            </div>
-          </div>
-        ) : null}
-      </div>
     </PageShell>
   )
 }

@@ -9,8 +9,12 @@ import (
 
 // Activity 一次可展示的运行态(工具调用/状态)，不含 diff 杂音。
 type Activity struct {
-	Tool    string `json:"tool"`
-	Summary string `json:"summary"`
+	Tool         string   `json:"tool"`
+	Summary      string   `json:"summary"`
+	ChangedPaths []string `json:"-"` // 仅成功结束的引擎文件变更事件；不向 UI 展示路径
+	ItemID       string   `json:"-"` // CLI 流事件 ID，用于配对开始与结束并计算耗时
+	Done         bool     `json:"-"`
+	DurationMS   int64    `json:"-"`
 }
 
 // ActivityFn 流式活动回调。

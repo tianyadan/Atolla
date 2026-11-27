@@ -206,6 +206,70 @@ html.theme-light .mobile-nav-drawer-mask {
   animation: mobile-nav-drawer-slide 240ms cubic-bezier(0.2, 0.75, 0.3, 1) both;
 }
 
+/* 左缘手势：遮罩和抽屉直接跟随位移，松手后才启用短暂吸附过渡。 */
+.mobile-nav-drawer-mask.is-interactive {
+  background: transparent;
+  animation: none;
+  pointer-events: none;
+}
+
+.mobile-nav-drawer-mask.is-interactive.is-settling {
+  pointer-events: auto;
+}
+
+.mobile-nav-drawer-mask.is-interactive::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--drawer-mask);
+  opacity: var(--drawer-opacity, 0);
+}
+
+.mobile-nav-drawer-mask.is-interactive .mobile-nav-drawer {
+  animation: none;
+  transform: translate3d(var(--drawer-offset, -100%), 0, 0);
+}
+
+.mobile-nav-drawer-mask.is-interactive.is-settling::before {
+  transition: opacity 260ms ease-out;
+}
+
+.mobile-nav-drawer-mask.is-interactive.is-settling .mobile-nav-drawer {
+  transition: transform 260ms cubic-bezier(0.2, 0.75, 0.3, 1);
+}
+
+.mobile-nav-drawer-mask.is-swipe-open:not(.is-closing),
+.mobile-nav-drawer-mask.is-swipe-open:not(.is-closing) .mobile-nav-drawer {
+  animation: none;
+}
+
+.mobile-nav-drawer-edge-cue {
+  position: absolute;
+  top: clamp(4rem, var(--gesture-y, 50%), calc(100% - 4rem));
+  left: 0;
+  width: 0.85rem;
+  height: 2.8rem;
+  border-radius: 0 1.5rem 1.5rem 0;
+  background: rgba(160, 160, 168, 0.42);
+  box-shadow: 0 0 14px rgba(130, 130, 140, 0.16);
+  transform: translate3d(var(--drawer-distance, 0px), -50%, 0);
+  opacity: var(--gesture-cue-opacity, 0);
+  pointer-events: none;
+}
+
+.mobile-nav-drawer-mask.is-settling .mobile-nav-drawer-edge-cue {
+  transition: opacity 120ms ease-out;
+}
+
+/* 遮罩点击后先播放反向动画，再卸载抽屉。 */
+.mobile-nav-drawer-mask.is-closing {
+  animation: mobile-nav-drawer-fade-out 240ms ease both;
+}
+
+.mobile-nav-drawer-mask.is-closing .mobile-nav-drawer {
+  animation: mobile-nav-drawer-slide-out 240ms cubic-bezier(0.4, 0, 0.8, 0.25) both;
+}
+
 .mobile-nav-drawer-inner {
   display: flex;
   flex-direction: column;
@@ -819,10 +883,25 @@ html.theme-light .mobile-nav-drawer-brand-logo.is-dark {
   to { transform: translateX(0); }
 }
 
+@keyframes mobile-nav-drawer-fade-out {
+  to { opacity: 0; }
+}
+
+@keyframes mobile-nav-drawer-slide-out {
+  to { transform: translateX(-100%); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mobile-nav-drawer-mask,
-  .mobile-nav-drawer {
+  .mobile-nav-drawer,
+  .mobile-nav-drawer-mask.is-closing,
+  .mobile-nav-drawer-mask.is-closing .mobile-nav-drawer {
     animation: none;
+  }
+  .mobile-nav-drawer-mask.is-interactive.is-settling::before,
+  .mobile-nav-drawer-mask.is-interactive.is-settling .mobile-nav-drawer,
+  .mobile-nav-drawer-mask.is-settling .mobile-nav-drawer-edge-cue {
+    transition: none;
   }
 }
 
@@ -2211,6 +2290,46 @@ html:not(.theme-light):not(.theme-dark) .login-logo-dark { display: block; }
   font-size: 0.8rem;
 }
 
+/* 切换数字人时独占聊天区，避免上一位数字人的消息与运行提示短暂串台。 */
+.chat-history-loading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7rem;
+  min-height: 8rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.chat-history-loading-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  height: 1rem;
+}
+
+.chat-history-loading-dots i {
+  width: 0.34rem;
+  height: 0.34rem;
+  border-radius: 50%;
+  background: currentColor;
+  animation: chat-history-loading-pulse 1.05s ease-in-out infinite;
+}
+
+.chat-history-loading-dots i:nth-child(2) { animation-delay: 120ms; }
+.chat-history-loading-dots i:nth-child(3) { animation-delay: 240ms; }
+
+@keyframes chat-history-loading-pulse {
+  0%, 70%, 100% { opacity: 0.28; transform: translateY(0); }
+  35% { opacity: 0.9; transform: translateY(-0.22rem); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-history-loading-dots i { animation: none; opacity: 0.65; }
+}
+
 .chat-thread-end {
   width: 100%;
   height: 1px;
@@ -2331,25 +2450,31 @@ html:not(.theme-light):not(.theme-dark) .login-logo-dark { display: block; }
   gap: 0.4rem;
 }
 
-/* 头像与身份信息独立于消息气泡，正文仍保留原有气泡和入场动画。 */
+/* 头像与昵称占一行，正文从头像左边界开始，避免窄屏出现过大的左侧留白。 */
 .chat-agent-row {
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  gap: 0.5rem;
+  gap: 0.3rem;
   max-width: 100%;
   width: 100%;
 }
 
-.chat-agent-row > .bubble-agent-avatar { margin-top: 0.1rem; }
+.chat-agent-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+}
 .chat-agent-content {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 0.3rem;
   min-width: 0;
-  max-width: min(calc(100% - 2rem), 440px);
+  max-width: min(100%, 440px);
 }
-.chat-agent-content > .bubble-agent-head {
+.chat-agent-identity > .bubble-agent-head {
   min-height: 1.4rem;
   font-size: 0.72rem;
 }
@@ -3438,6 +3563,15 @@ html:not(.theme-light):not(.theme-dark) .login-logo-dark { display: block; }
   margin: 0.2rem 0 0;
 }
 
+/* 通知设置不显示行分隔线；开关随黑白主题使用对比色。 */
+.settings-notify-block .settings-toggle-row {
+  border-top: 0;
+}
+
+.settings-notify-block .settings-switch input:checked + span {
+  background: var(--text-h);
+}
+
 .settings-switch {
   position: relative;
   width: 44px;
@@ -3976,10 +4110,64 @@ html:not(.theme-light):not(.theme-dark) .login-logo-dark { display: block; }
 }
 
 .chat-layout {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* 入队成功轻提示：快速落入，停留后缓慢下移淡出，不遮断当前对话。 */
+.chat-queue-toast {
+  position: absolute;
+  top: 0.7rem;
+  left: 50%;
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: max-content;
+  max-width: calc(100% - 2rem);
+  padding: 0.58rem 0.78rem;
+  border: 1px solid color-mix(in srgb, var(--text-h) 13%, var(--border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  color: var(--text-h);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
+  font-size: 0.78rem;
+  line-height: 1.35;
+  pointer-events: none;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  animation: chat-queue-toast 2.6s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+.chat-queue-toast svg {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@keyframes chat-queue-toast {
+  0% { opacity: 0; transform: translate3d(-50%, -0.65rem, 0) scale(0.97); }
+  8% { opacity: 1; transform: translate3d(-50%, 0, 0) scale(1); }
+  58% { opacity: 1; transform: translate3d(-50%, 0, 0) scale(1); }
+  100% { opacity: 0; transform: translate3d(-50%, 0.9rem, 0) scale(0.99); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-queue-toast {
+    animation-name: chat-queue-toast-reduced;
+  }
+  @keyframes chat-queue-toast-reduced {
+    0%, 100% { opacity: 0; transform: translateX(-50%); }
+    8%, 82% { opacity: 1; transform: translateX(-50%); }
+  }
 }
 
 .chat-sticky-top {
@@ -4551,13 +4739,13 @@ html.theme-light .composer-send-btn.is-interrupt {
   flex: 1 1 auto;
   display: block;
   width: 100%;
-  height: 40px;
-  min-height: 40px;
+  height: 48px;
+  min-height: 48px;
   max-height: 160px;
   margin: 0;
-  padding: 8px 48px 8px 13px;
+  padding: 11px 56px 11px 16px;
   border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
-  border-radius: 20px;
+  border-radius: 24px;
   background: var(--surface);
   color: var(--text-h);
   font: inherit;
@@ -4605,20 +4793,24 @@ html.theme-light .composer-send-btn.is-interrupt {
   transform: scale(0.94);
 }
 
-/* 发送键属于输入框本身，文本预留空间避免与按钮重叠。 */
-.composer-input-wrap .composer-send-btn {
+/* 加号与 48px 输入框底部对齐，输入框扩展为多行时仍留在底部。 */
+.chat-composer-row > .composer-more-btn {
+  margin-bottom: 4px;
+}
+
+/* 44px 触控热区嵌在输入框内，圆钮收为 32px 并与边缘留白。 */
+.chat-composer-row .composer-input-wrap .composer-send-btn {
   position: absolute;
-  right: 0;
-  bottom: 0;
+  right: 2px;
+  bottom: 2px;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  min-width: 40px;
-  min-height: 40px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
   margin: 0;
   padding: 0;
-  /* 保留 40px 触控热区，实际色块由伪元素收为 30px，避免压迫输入框。 */
   background: transparent;
   border-radius: 50%;
 }
@@ -4634,6 +4826,10 @@ html.theme-light .composer-send-btn.is-interrupt {
   transition: transform 160ms ease, background 160ms ease;
 }
 
+.composer-input-wrap .composer-send-btn::before {
+  inset: 6px;
+}
+
 .composer-input-wrap .composer-send-btn > svg,
 .chat-composer-row > .composer-interrupt-btn > svg {
   position: relative;
@@ -4642,18 +4838,19 @@ html.theme-light .composer-send-btn.is-interrupt {
   height: 14px;
 }
 
-html.theme-dark .composer-input-wrap .composer-send-btn::before,
-html:not(.theme-light):not(.theme-dark) .composer-input-wrap .composer-send-btn::before {
+/* 停止按钮保留语义红底，避免深色主题的白色发送底覆盖白色停止符号。 */
+html.theme-dark .composer-input-wrap .composer-send-btn:not(.is-stop)::before,
+html:not(.theme-light):not(.theme-dark) .composer-input-wrap .composer-send-btn:not(.is-stop)::before {
   background: #fafafa;
 }
 
 @media (prefers-color-scheme: light) {
-  html:not(.theme-light):not(.theme-dark) .composer-input-wrap .composer-send-btn::before {
+  html:not(.theme-light):not(.theme-dark) .composer-input-wrap .composer-send-btn:not(.is-stop)::before {
     background: #18181b;
   }
 }
 
-html.theme-light .composer-input-wrap .composer-send-btn::before {
+html.theme-light .composer-input-wrap .composer-send-btn:not(.is-stop)::before {
   background: #18181b;
 }
 
@@ -5229,17 +5426,168 @@ html.theme-light .chat-composer-row > .composer-interrupt-btn.is-interrupt::befo
   color: var(--inst-muted);
 }
 
-.inst-detail p {
-  margin: 0.35rem 0;
-  font-size: 0.9rem;
-  word-break: break-all;
+/* 详情弹窗专属布局：长 ID 独占整行，指标用图形显示，不影响其它确认弹窗。 */
+.inst-detail-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 410px);
+  max-height: min(84dvh, 720px);
+  border-color: var(--inst-border);
+  border-radius: 22px;
+  background: var(--inst-surface);
+  color: var(--inst-text);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.24);
 }
 
-.inst-detail strong {
-  display: inline-block;
-  min-width: 5.5rem;
-  color: var(--muted);
-  font-weight: 500;
+.inst-detail-modal .modal-head {
+  padding: 1.25rem 1.35rem 0.9rem;
+}
+
+.inst-detail-modal .modal-head h3 { font-size: 1.13rem; }
+
+.inst-detail-modal .modal-x { color: var(--inst-muted); }
+
+.inst-detail-modal .modal-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 1.35rem;
+  -webkit-overflow-scrolling: touch;
+}
+
+.inst-detail-hero {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 1.1rem 0;
+  border-top: 1px solid var(--inst-border);
+}
+
+.inst-detail-device-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 13px;
+  background: var(--inst-surface-2);
+  color: var(--inst-text);
+}
+
+.inst-detail-hero-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.inst-detail-name {
+  overflow: hidden;
+  color: var(--inst-text);
+  font-size: 1rem;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inst-detail-os { color: var(--inst-muted); font-size: 0.8rem; }
+
+.inst-detail-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.38rem 0.55rem;
+  border-radius: 8px;
+  background: var(--inst-surface-2);
+  color: var(--inst-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.inst-detail-status .inst-status-dot-inline { background: var(--inst-muted); }
+.inst-detail-status.is-online { color: var(--inst-text); }
+.inst-detail-status.is-online .inst-status-dot-inline { background: var(--inst-green); }
+
+.inst-detail-section {
+  padding: 1rem 0 1.25rem;
+  border-top: 1px solid var(--inst-border);
+}
+
+.inst-detail-section h4 {
+  margin: 0 0 0.9rem;
+  color: var(--inst-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.025em;
+}
+
+.inst-detail-facts { display: grid; gap: 0.9rem; margin: 0; }
+
+.inst-detail-facts > div {
+  display: grid;
+  grid-template-columns: 5rem minmax(0, 1fr);
+  align-items: start;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.inst-detail-facts dt { color: var(--inst-muted); font-size: 0.84rem; }
+
+.inst-detail-facts dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--inst-text);
+  font-size: 0.9rem;
+  font-weight: 550;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.inst-detail-facts > div:has(.inst-detail-id) { display: block; }
+.inst-detail-facts > div:has(.inst-detail-id) dt { margin-bottom: 0.4rem; }
+
+.inst-detail-facts dd.inst-detail-id {
+  padding: 0.68rem 0.75rem;
+  border-radius: 9px;
+  background: var(--inst-surface-2);
+  font-size: 0.81rem;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+
+.inst-detail-metrics { display: grid; gap: 1rem; }
+.inst-detail-metric-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.48rem;
+  font-size: 0.85rem;
+}
+.inst-detail-metric-label strong { font-weight: 650; font-variant-numeric: tabular-nums; }
+.inst-detail-meter {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--inst-surface-2);
+}
+.inst-detail-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--inst-ink);
+}
+
+.inst-detail-modal .modal-foot { padding: 0.7rem 1.35rem 1.15rem; }
+.inst-detail-done {
+  min-width: 5rem;
+  background: var(--inst-ink);
+  color: var(--inst-ink-inv);
+}
+.inst-detail-done:active { transform: scale(0.97); }
+.inst-detail-modal :is(.modal-x, .inst-detail-done):focus-visible {
+  outline: 2px solid var(--inst-ink);
+  outline-offset: 2px;
 }
 
 /* Light theme tokens */

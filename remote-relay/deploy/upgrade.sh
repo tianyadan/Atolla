@@ -46,9 +46,20 @@ RELAY_SRC="$REPO_ROOT/remote-relay"
 
 CTRL_DIR="$(mktemp -d "${TMPDIR:-/tmp}/atolla-relay-ssh.XXXXXX")"
 CTRL_PATH="${CTRL_DIR}/control.sock"
+REMOTE_LOCK_SSH_PID=""
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib-ssh.sh"
+release_remote_upgrade_lock() {
+  if [[ -n "${REMOTE_LOCK_SSH_PID:-}" ]]; then
+    # 关闭持锁 SSH 会话后，远端 flock 文件描述符随进程退出自动释放。
+    kill -15 "$REMOTE_LOCK_SSH_PID" 2>/dev/null || true
+    wait "$REMOTE_LOCK_SSH_PID" 2>/dev/null || true
+    REMOTE_LOCK_SSH_PID=""
+  fi
+  exec 8<&- 2>/dev/null || true
+}
 cleanup_ssh() {
+  release_remote_upgrade_lock
   ssh -O exit -o ControlPath="$CTRL_PATH" -p "$SSH_PORT" "${USER}@${HOST}" 2>/dev/null || true
   cleanup_ssh_auth_files
   rm -rf "$CTRL_DIR"
@@ -115,6 +126,37 @@ if [[ -f "${REMOTE_DIR}/remote-relay/server/package.json" ]]; then
 fi
 REMOTE
 
+echo "==> Acquire remote upgrade lock"
+exec 8< <(
+  "${SSH[@]}" bash -s -- "$REMOTE_DIR" <<'REMOTE'
+set -euo pipefail
+REMOTE_DIR="$1"
+LOCK_FILE="${REMOTE_DIR}/.upgrade.lock"
+if ! command -v flock >/dev/null 2>&1; then
+  echo "LOCK_ERROR: remote flock command is required"
+  exit 72
+fi
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+  echo "LOCK_BUSY: another remote-relay upgrade is already running"
+  exit 73
+fi
+echo "LOCKED"
+# SSH 会话存活期间持续持锁；本地脚本退出时关闭会话并自动释放 flock。
+while :; do sleep 3600; done
+REMOTE
+)
+REMOTE_LOCK_SSH_PID=$!
+if ! IFS= read -r lock_state <&8; then
+  echo "Failed to acquire remote upgrade lock." >&2
+  exit 72
+fi
+case "$lock_state" in
+  LOCKED) echo "Remote upgrade lock acquired: ${REMOTE_DIR}/.upgrade.lock" ;;
+  LOCK_BUSY:*) echo "$lock_state" >&2; exit 73 ;;
+  *) echo "$lock_state" >&2; exit 72 ;;
+esac
+
 echo "==> Sync code to ${USER}@${HOST}:${REMOTE_DIR}/remote-relay"
 "${RSYNC[@]}" "$RELAY_SRC/" "${USER}@${HOST}:${REMOTE_DIR}/remote-relay/"
 
@@ -133,9 +175,11 @@ fi
 
 if [[ "$CHINA_MIRROR" == "1" ]]; then
   echo "npm registry → https://registry.npmmirror.com"
+  echo "canvas binary → https://npmmirror.com/mirrors/canvas"
   export npm_config_registry="https://registry.npmmirror.com"
   export npm_config_disturl="https://npmmirror.com/mirrors/node"
   export npm_config_nodejs_org_mirror="https://npmmirror.com/mirrors/node"
+  export npm_config_canvas_binary_host_mirror="https://npmmirror.com/mirrors/canvas"
   export NODEJS_ORG_MIRROR="https://npmmirror.com/mirrors/node"
 fi
 

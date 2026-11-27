@@ -18,9 +18,18 @@ func activityFromSink(sink AskEventSink, agentID int64) agent.ActivityFn {
 		if sink == nil {
 			return
 		}
-		emitAsk(sink, map[string]any{
+		if len(a.ChangedPaths) > 0 {
+			emitAsk(sink, map[string]any{"type": "file_change", "paths": a.ChangedPaths})
+		}
+		event := map[string]any{
 			"type": "activity", "tool": a.Tool, "summary": a.Summary,
-		})
+		}
+		if a.ItemID != "" {
+			event["item_id"] = a.ItemID
+			event["done"] = a.Done
+			event["duration_ms"] = a.DurationMS
+		}
+		emitAsk(sink, event)
 	}
 }
 

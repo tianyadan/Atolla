@@ -68,6 +68,12 @@ func (s *Service) StopRemoteBridge() {
 // Shutdown stops background workers tied to process lifetime (remote bridge, etc.).
 func (s *Service) Shutdown() {
 	s.remoteBridgeShutdown.Do(func() {
+		if s.leaderSchedulingCancel != nil {
+			s.leaderSchedulingCancel()
+		}
+		if s.leaderChatCancel != nil {
+			s.leaderChatCancel()
+		}
 		s.closeAgentRunners()
 		s.StopRemoteBridge()
 		if s.LanRelay != nil {

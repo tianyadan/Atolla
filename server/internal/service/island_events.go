@@ -19,17 +19,19 @@ const (
 
 // IslandEvent 是 macOS 灵动岛消费的统一事件，终态仅包含每位数字人的最新未读快照。
 type IslandEvent struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"`
-	AgentID    int64  `json:"agent_id"`
-	AgentName  string `json:"agent_name"`
-	JellyColor string `json:"jelly_color,omitempty"`
-	GroupName  string `json:"group_name"`
-	Status     string `json:"status"`
-	OccurredAt string `json:"occurred_at"`
-	DurationMs int    `json:"duration_ms,omitempty"`
-	Summary    string `json:"summary,omitempty"`
-	RequestID  string `json:"request_id,omitempty"`
+	ID                string `json:"id"`
+	Kind              string `json:"kind"`
+	AgentID           int64  `json:"agent_id"`
+	AgentName         string `json:"agent_name"`
+	JellyColor        string `json:"jelly_color,omitempty"`
+	AvatarPackID      string `json:"avatar_pack_id,omitempty"`
+	AvatarPackVersion int    `json:"avatar_pack_version,omitempty"`
+	GroupName         string `json:"group_name"`
+	Status            string `json:"status"`
+	OccurredAt        string `json:"occurred_at"`
+	DurationMs        int    `json:"duration_ms,omitempty"`
+	Summary           string `json:"summary,omitempty"`
+	RequestID         string `json:"request_id,omitempty"`
 	// 任务规划 v1（running 时可选）：与 agent_tasks.payload 同源，供小岛展示步骤摘要
 	Progress  int    `json:"progress,omitempty"`
 	PlanPhase string `json:"plan_phase,omitempty"`
@@ -116,7 +118,7 @@ func buildIslandEvents(
 		if agent.TaskUnread && agent.TaskUnreadAt != nil && !agent.TaskUnreadAt.IsZero() && (kind == IslandEventError || kind == IslandEventCompleted) {
 			events = append(events, IslandEvent{
 				ID: fmt.Sprintf("%s:%d", kind, agent.ID), Kind: kind,
-				AgentID: agent.ID, AgentName: agent.Name, JellyColor: agent.JellyColor,
+				AgentID: agent.ID, AgentName: agent.Name, JellyColor: agent.JellyColor, AvatarPackID: agent.AvatarPackID, AvatarPackVersion: agent.AvatarPackVersion,
 				GroupName: group, Status: agent.Status, OccurredAt: agent.TaskUnreadAt.UTC().Format(time.RFC3339),
 				DurationMs: agent.TaskUnreadDurationMs, Summary: strings.TrimSpace(agent.TaskUnreadSummary),
 			})
@@ -135,7 +137,7 @@ func buildIslandEvents(
 			}
 			ev := IslandEvent{
 				ID: fmt.Sprintf("running:%d", agent.ID), Kind: IslandEventRunning,
-				AgentID: agent.ID, AgentName: agent.Name, JellyColor: agent.JellyColor,
+				AgentID: agent.ID, AgentName: agent.Name, JellyColor: agent.JellyColor, AvatarPackID: agent.AvatarPackID, AvatarPackVersion: agent.AvatarPackVersion,
 				GroupName: group, Status: agent.Status, OccurredAt: started.UTC().Format(time.RFC3339),
 			}
 			if planByAgent != nil {
@@ -161,7 +163,7 @@ func buildIslandEvents(
 		}
 		events = append(events, IslandEvent{
 			ID: "approval:" + approval.RequestID, Kind: IslandEventApproval,
-			AgentID: agent.ID, AgentName: agent.Name, JellyColor: agent.JellyColor,
+			AgentID: agent.ID, AgentName: agent.Name, JellyColor: agent.JellyColor, AvatarPackID: agent.AvatarPackID, AvatarPackVersion: agent.AvatarPackVersion,
 			GroupName: islandGroupName(agent.FolderName), Status: agent.Status,
 			OccurredAt: createdAt.UTC().Format(time.RFC3339), Summary: strings.TrimSpace(approval.Summary),
 			RequestID: approval.RequestID,

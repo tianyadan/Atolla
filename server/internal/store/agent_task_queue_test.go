@@ -89,3 +89,47 @@ func TestAgentTaskQueueExecutionCanOnlyBeginOnce(t *testing.T) {
 		t.Fatalf("completed task began again ok=%v err=%v", ok, err)
 	}
 }
+
+func TestAgentTaskPriorityKeepsInterruptedTasksAndDoesNotMarkNewTasksAsResumed(t *testing.T) {
+	st, err := NewWithDriver(DriverSQLite, filepath.Join(t.TempDir(), "priority.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	a, err := st.InsertAgentTaskQueue(ctx, AgentTaskQueueItem{AgentID: 7, Status: TaskRunning, Question: "A"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.InsertAgentTaskQueue(ctx, AgentTaskQueueItem{AgentID: 7, Status: TaskQueued, Question: "B", Position: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := st.InsertAgentTaskQueue(ctx, AgentTaskQueueItem{AgentID: 7, Status: TaskQueued, Question: "C", Position: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A 暂停后先置顶 B，再置顶 C；最终 C→B→A，完成任务不回队列。
+	if ok, err := st.PauseAgentTaskRunning(ctx, a, 1); err != nil || !ok {
+		t.Fatalf("pause A: %v %v", ok, err)
+	}
+	for rank, id := range []int64{b, c} {
+		if ok, err := st.PrioritizeAgentTask(ctx, 7, id, rank+2); err != nil || !ok {
+			t.Fatalf("prioritize %d: %v %v", id, ok, err)
+		}
+	}
+	for _, want := range []struct {
+		id      int64
+		resumed bool
+	}{{c, false}, {b, false}, {a, true}} {
+		next, err := st.ClaimPausedAgentTask(ctx, 7)
+		if err != nil || next == nil || next.ID != want.id || next.ResumeHint != want.resumed {
+			t.Fatalf("claim want=%+v got=%+v err=%v", want, next, err)
+		}
+		if ok, err := st.CompleteAgentTaskRunning(ctx, next.ID, TaskDone, ""); err != nil || !ok {
+			t.Fatalf("complete %d: %v %v", next.ID, ok, err)
+		}
+	}
+	if next, err := st.ClaimQueuedAgentTask(ctx, 7); err != nil || next != nil {
+		t.Fatalf("completed task reappeared: %+v %v", next, err)
+	}
+}

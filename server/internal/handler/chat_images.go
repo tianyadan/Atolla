@@ -17,14 +17,6 @@ func (h *Handler) AdminChatImageUpload(c *gin.Context) {
 	h.uploadChatImage(c)
 }
 
-// PublicChatImageUpload POST /api/public/chat-images（需访客 cookie）
-func (h *Handler) PublicChatImageUpload(c *gin.Context) {
-	if _, ok := h.requireVisitor(c); !ok {
-		return
-	}
-	h.uploadChatImage(c)
-}
-
 func (h *Handler) uploadChatImage(c *gin.Context) {
 	file, hdr, err := c.Request.FormFile("file")
 	if err != nil {

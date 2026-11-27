@@ -145,6 +145,29 @@ function applySchema(db: RelayDatabase): void {
 
     CREATE INDEX IF NOT EXISTS idx_device_sessions_instance
       ON instance_device_sessions(instance_id, revoked_at, expires_at);
+
+    CREATE TABLE IF NOT EXISTS avatar_packs (
+      instance_id TEXT NOT NULL,
+      pack_id TEXT NOT NULL,
+      deleted_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (instance_id, pack_id),
+      FOREIGN KEY (instance_id) REFERENCES instances(instance_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS avatar_pack_versions (
+      instance_id TEXT NOT NULL,
+      pack_id TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      package_checksum TEXT NOT NULL,
+      file_checksums_json TEXT NOT NULL,
+      storage_path TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (instance_id, pack_id, version),
+      FOREIGN KEY (instance_id, pack_id) REFERENCES avatar_packs(instance_id, pack_id)
+    );
   `)
 
   // Optional host metrics JSON from Mac heartbeat (os/ip/uptime/cpu/mem/disk).

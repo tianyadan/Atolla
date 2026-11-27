@@ -35,6 +35,18 @@ func TestTaskDoneCard(t *testing.T) {
 	}
 }
 
+func TestLeaderTaskDoneCardIncludesDeliverySummary(t *testing.T) {
+	card := LeaderTaskDoneCard("全栈-小X", "研发部", "帮我修复远程中继密码轮换", "完成接口修复并通过回归测试", 503000)
+	for _, want := range []string{"全栈-小X｜研发部", "修复远程中继密码轮换", "用时 8分23秒", "Leader 概述：完成接口修复并通过回归测试"} {
+		if !strings.Contains(card.Body, want) {
+			t.Fatalf("body=%q, missing %q", card.Body, want)
+		}
+	}
+	if card.Title != "✅ Atolla · 任务完成" {
+		t.Fatalf("title=%q", card.Title)
+	}
+}
+
 func TestPermissionCard(t *testing.T) {
 	summary := "npm run build\n" + stringsRepeat("x", 80)
 	card := PermissionCard("全栈-小X", "研发部", summary, "high")

@@ -95,6 +95,7 @@ export AVATAR_PERMISSION_ENABLED="${AVATAR_PERMISSION_ENABLED:-1}"
 export AVATAR_PERMISSION_WAIT_SEC="${AVATAR_PERMISSION_WAIT_SEC:-120}"
 export AVATAR_REVIEW_TIMEOUT_SEC="${AVATAR_REVIEW_TIMEOUT_SEC:-20}"
 export AVATAR_HOOK_BIN="${AVATAR_HOOK_BIN:-$(pwd)/bin/avatar-hook}"
+export ATOLLA_CLI_HOOK_BIN="${ATOLLA_CLI_HOOK_BIN:-$(pwd)/bin/atolla-cli-hook}"
 export AVATAR_NOTIFY_SCRIPT="${AVATAR_NOTIFY_SCRIPT:-$(cd .. && pwd)/scripts/notify-bark-card.sh}"
 export AVATAR_BARK_NOTIFY="${AVATAR_BARK_NOTIFY:-1}"
 chmod +x "$AVATAR_NOTIFY_SCRIPT" 2>/dev/null || true
@@ -102,6 +103,7 @@ chmod +x "$AVATAR_NOTIFY_SCRIPT" 2>/dev/null || true
 echo "==> 构建 PreToolUse hook (bin/avatar-hook)"
 mkdir -p bin
 go build -o bin/avatar-hook ./cmd/avatar-hook || { echo "hook 构建失败,授权代理将不可用"; export AVATAR_PERMISSION_ENABLED=0; }
+go build -o bin/atolla-cli-hook ./cmd/atolla-cli-hook || echo "CLI 完成通知 Hook 构建失败，将在设置页显示不可用"
 
 # 从常见 shell 配置注入 BARK_KEY(若当前环境未设置)
 if [[ -z "${BARK_KEY:-}" ]]; then

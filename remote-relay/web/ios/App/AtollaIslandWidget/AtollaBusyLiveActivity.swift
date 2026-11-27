@@ -193,6 +193,9 @@ private struct IslandStatusIcon: View {
     if (kind == "running" || kind == "task_plan"), let item {
       JellyAvatarView(
         color: item.jellyColor,
+        avatarPackId: item.avatarPackId,
+        avatarPackVersion: item.avatarPackVersion,
+        avatarPackChecksum: item.avatarPackChecksum,
         size: size,
         state: .idle,
         animPhase: 0
@@ -259,7 +262,7 @@ private struct IslandTaskPlanFocus: View {
   private func content(pct: Int, stepLabel: String) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 8) {
-        JellyAvatarView(color: item.jellyColor, size: 22, state: .idle, animPhase: 0)
+        JellyAvatarView(color: item.jellyColor, avatarPackId: item.avatarPackId, avatarPackVersion: item.avatarPackVersion, avatarPackChecksum: item.avatarPackChecksum, size: 22, state: .idle, animPhase: 0)
         VStack(alignment: .leading, spacing: 1) {
           Text(item.agentName)
             .font(.system(size: 13, weight: .semibold))

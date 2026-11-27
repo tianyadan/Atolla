@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import JellyAvatar from './JellyAvatar.jsx'
-import JellyColorPicker from './JellyColorPicker.jsx'
+import AvatarPicker from './AvatarPicker.jsx'
 import {
   assignJellyColor,
   jellyColorPayload,
@@ -52,6 +52,7 @@ export default function TalentMarket({
   const [name, setName] = useState('')
   const [contextWindow, setContextWindow] = useState(1000000)
   const [jellyColor, setJellyColor] = useState('blue')
+  const [avatarPack, setAvatarPack] = useState({ id: '', version: 0 })
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -91,6 +92,7 @@ export default function TalentMarket({
       setEngine(d.default_engine || 'claude')
       setContextWindow(1000000)
       setJellyColor(assignJellyColor(d.id || d.name || 'talent'))
+      setAvatarPack({ id: '', version: 0 })
     } catch (e) {
       setErr(String(e.message || e))
     } finally {
@@ -116,6 +118,8 @@ export default function TalentMarket({
           engine,
           context_window_tokens: contextWindow,
           ...jellyColorPayload(jellyColor),
+          avatar_pack_id: avatarPack.id,
+          avatar_pack_version: avatarPack.version,
         }),
         signal: ac.signal,
       })
@@ -218,9 +222,13 @@ export default function TalentMarket({
               <pre className="tm-prompt">{detail.rules_prompt}</pre>
               <p className="muted tm-hint">招聘后可在员工设置中随时修改提示词与技能。</p>
             </div>
-            <JellyColorPicker
-              value={jellyColor}
-              onChange={setJellyColor}
+            <AvatarPicker
+              color={jellyColor}
+              onColorChange={setJellyColor}
+              packId={avatarPack.id}
+              packVersion={avatarPack.version}
+              onPackChange={(id, version) => setAvatarPack({ id, version })}
+              authHeaders={authHeaders}
               disabled={busy}
               previewSize={56}
             />

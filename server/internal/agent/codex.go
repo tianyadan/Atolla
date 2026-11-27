@@ -14,10 +14,12 @@ import (
 
 // CodexCommandEvent Codex 命令执行事件（用于时间线落库）。
 type CodexCommandEvent struct {
-	Command  string
-	Output   string
-	ExitCode int
-	Done     bool
+	ItemID     string
+	Command    string
+	Output     string
+	ExitCode   int
+	Done       bool
+	DurationMS int64
 }
 
 // CodexCommandFn 命令回调。
@@ -93,6 +95,23 @@ func codexResumeArgs(dir, prompt, sandbox, model, thread string, jsonMode bool) 
 	return append(args, "resume", strings.TrimSpace(thread), prompt)
 }
 
+// Leader 只允许模型回复及显式注入的平台工具；关闭 shell 与用户配置，不能把 read-only 误当作零工具。
+func restrictedCodexArgs(ctx context.Context, args []string) []string {
+	if !RestrictedTools(ctx) || len(args) == 0 {
+		return args
+	}
+	guard := []string{"--ignore-user-config", "--disable", "shell_tool", "--disable", "multi_agent", "--disable", "apps", "--disable", "plugins",
+		"--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation"}
+	// Leader 的 MCP 工具依赖 code_mode_host；只有未注入平台工具的受限回合才关闭该通道。
+	if !MCPRuntimeFromContext(ctx).LeaderTools {
+		guard = append(guard, "--disable", "code_mode_host")
+	}
+	out := make([]string, 0, len(args)+len(guard))
+	out = append(out, args[0])
+	out = append(out, guard...)
+	return append(out, args[1:]...)
+}
+
 // ParseCodexJSONLLine 解析 codex exec --json 的一行。
 func ParseCodexJSONLLine(line []byte) (CodexEvent, bool) {
 	var raw map[string]interface{}
@@ -122,6 +141,8 @@ func ParseCodexJSONLLine(line []byte) (CodexEvent, bool) {
 			return ev, false
 		}
 		it, _ := item["type"].(string)
+		itemID := strAny(item["id"])
+		done := typ == "item.completed"
 		switch it {
 		case "command_execution":
 			cmd := strAny(item["command"])
@@ -131,8 +152,7 @@ func ParseCodexJSONLLine(line []byte) (CodexEvent, bool) {
 			if v, ok := item["exit_code"]; ok && v != nil {
 				exit = int(jsonInt64(v))
 			}
-			done := typ == "item.completed"
-			ev.Command = &CodexCommandEvent{Command: cmd, Output: out, ExitCode: exit, Done: done}
+			ev.Command = &CodexCommandEvent{ItemID: itemID, Command: cmd, Output: out, ExitCode: exit, Done: done}
 			summary := "执行命令 · " + truncateRunes(cmd, 72)
 			if done {
 				summary = "命令完成 · " + truncateRunes(cmd, 56)
@@ -142,7 +162,7 @@ func ParseCodexJSONLLine(line []byte) (CodexEvent, bool) {
 			} else if status != "" && status != "in_progress" {
 				summary = "命令 " + status + " · " + truncateRunes(cmd, 56)
 			}
-			ev.Activity = &Activity{Tool: "Bash", Summary: summary}
+			ev.Activity = &Activity{Tool: "Bash", Summary: summary, ItemID: itemID, Done: done}
 			ok = true
 		case "agent_message":
 			text := strAny(item["text"])
@@ -152,7 +172,17 @@ func ParseCodexJSONLLine(line []byte) (CodexEvent, bool) {
 				ok = true
 			}
 		case "file_change", "patch", "apply_patch":
-			ev.Activity = &Activity{Tool: "Edit", Summary: "正在编辑…"}
+			ev.Activity = &Activity{Tool: "Edit", Summary: "正在编辑…", ItemID: itemID, Done: done}
+			if typ == "item.completed" && strAny(item["status"]) == "completed" {
+				if changes, yes := item["changes"].([]interface{}); yes {
+					for _, change := range changes {
+						entry, yes := change.(map[string]interface{})
+						if yes && strAny(entry["path"]) != "" {
+							ev.Activity.ChangedPaths = append(ev.Activity.ChangedPaths, strAny(entry["path"]))
+						}
+					}
+				}
+			}
 			ok = true
 		case "mcp_tool_call", "tool_call", "function_call":
 			name := strAny(item["name"])
@@ -166,7 +196,7 @@ func ParseCodexJSONLLine(line []byte) (CodexEvent, bool) {
 			if typ == "item.completed" {
 				phase = "完成"
 			}
-			ev.Activity = &Activity{Tool: name, Summary: phase + " " + name + "…"}
+			ev.Activity = &Activity{Tool: name, Summary: phase + " " + name + "…", ItemID: itemID, Done: done}
 			ok = true
 		case "error":
 			msg := strAny(item["message"])
@@ -281,10 +311,15 @@ func CodexAskMetaExPhase(ctx context.Context, bin, dir, systemPrompt, question, 
 	} else {
 		args = CodexArgs(dir, prompt, true, sb, model)
 	}
+	args = appendCodexMCPArgs(ctx, restrictedCodexArgs(ctx, args))
 
 	text, meta, err := runCodexJSONStream(cctx, bin, dir, args, onChunk, onActivity, onMeta, onPhase, onCommand, onCompact, extraEnv)
 	if err == nil {
 		return text, int(time.Since(start).Milliseconds()), nil
+	}
+	if RestrictedTools(ctx) {
+		// Leader 的工具动作可能已在流式回合中提交；不能再启动一次 CLI 重放本轮请求。
+		return text, int(time.Since(start).Milliseconds()), err
 	}
 	// 回退：无 --json 的旧模式
 	if onActivity != nil {
@@ -294,6 +329,7 @@ func CodexAskMetaExPhase(ctx context.Context, bin, dir, systemPrompt, question, 
 	if rs := strings.TrimSpace(resumeThread); rs != "" {
 		fallbackArgs = codexResumeArgs(dir, prompt, sb, model, rs, false)
 	}
+	fallbackArgs = appendCodexMCPArgs(ctx, restrictedCodexArgs(ctx, fallbackArgs))
 	cmd := exec.CommandContext(cctx, bin, fallbackArgs...)
 	AttachKillable(cmd)
 	if dir != "" {
@@ -395,6 +431,7 @@ func runCodexJSONStream(
 	}
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	itemStarted := make(map[string]time.Time)
 	for sc.Scan() {
 		line := sc.Bytes()
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -415,6 +452,7 @@ func runCodexJSONStream(
 			continue
 		}
 		sawJSON = true
+		ev = applyCodexItemTiming(ev, itemStarted, time.Now())
 		if ev.Meta != nil {
 			if ev.Meta.SessionID != "" {
 				lastMeta.SessionID = StickySessionID(lastMeta.SessionID, ev.Meta.SessionID)
@@ -433,9 +471,9 @@ func runCodexJSONStream(
 		if ev.Command != nil && onCommand != nil {
 			onCommand(*ev.Command)
 		}
-		if ev.Activity != nil && onActivity != nil {
+		if ev.Activity != nil && onActivity != nil && !(ev.Command != nil && onCommand != nil) {
 			key := ev.Activity.Tool + "|" + ev.Activity.Summary
-			if key != lastAct {
+			if key != lastAct || ev.Activity.Done || len(ev.Activity.ChangedPaths) > 0 {
 				lastAct = key
 				onActivity(*ev.Activity)
 			}
@@ -487,4 +525,38 @@ func runCodexJSONStream(
 		onCompact()
 	}
 	return full.String(), lastMeta, nil
+}
+
+// applyCodexItemTiming 用稳定 item ID 配对 started/completed，避免用相邻事件猜测命令耗时。
+func applyCodexItemTiming(ev CodexEvent, started map[string]time.Time, now time.Time) CodexEvent {
+	itemID := ""
+	done := false
+	if ev.Command != nil {
+		itemID, done = ev.Command.ItemID, ev.Command.Done
+	} else if ev.Activity != nil {
+		itemID, done = ev.Activity.ItemID, ev.Activity.Done
+	}
+	if itemID == "" {
+		return ev
+	}
+	if !done {
+		started[itemID] = now
+		return ev
+	}
+	begin, ok := started[itemID]
+	if !ok {
+		return ev
+	}
+	duration := now.Sub(begin).Milliseconds()
+	if duration < 1 {
+		duration = 1
+	}
+	delete(started, itemID)
+	if ev.Command != nil {
+		ev.Command.DurationMS = duration
+	}
+	if ev.Activity != nil {
+		ev.Activity.DurationMS = duration
+	}
+	return ev
 }

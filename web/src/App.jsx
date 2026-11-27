@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
 import { CHANGELOG, CURRENT_VERSION } from './changelog.js'
 import { ManagedAgentPermOverlay } from './ManagedAgents.jsx'
@@ -6,27 +6,17 @@ import GroupChats from './GroupChats.jsx'
 import { anyAgentLoading } from './managedAgentSessions.js'
 import { WorkflowPanel } from './workflow/index.js'
 import WorkflowPermOverlay from './workflow/WorkflowPermOverlay.jsx'
-import ProductManual from './ProductManual.jsx'
-import PublicHome from './PublicHome.jsx'
 import DigitalHumanCards from './DigitalHumanCards.jsx'
 import AgentAudit from './AgentAudit.jsx'
+import LeaderDispatchAudit from './LeaderDispatchAudit.jsx'
 import LegacyMemoryShelf from './LegacyMemoryShelf.jsx'
 import RemoteRelayPanel from './RemoteRelayPanel.jsx'
-import NetworkPolicyPanel from './NetworkPolicyPanel.jsx'
-import NotifySettings from './NotifySettings.jsx'
-import LanguageSettings from './LanguageSettings.jsx'
-import FileOpenSettings from './FileOpenSettings.jsx'
+import AtollaLogin from './AtollaLogin.jsx'
+import AtollaLaunchScreen from './AtollaLaunchScreen.jsx'
 import EngineOnboarding from './EngineOnboarding.jsx'
-import EngineSettings from './EngineSettings.jsx'
-import DbSettings from './DbSettings.jsx'
-import WatchdogSettings from './WatchdogSettings.jsx'
-import IslandSettings from './IslandSettings.jsx'
-import JevSettings from './JevSettings.jsx'
-import GitHubIdeaSettings from './GitHubIdeaSettings.jsx'
-import RuntimeSettings from './RuntimeSettings.jsx'
-import AppPanel from './AppPanel.jsx'
 import ModernWorkspace from './ModernWorkspace.jsx'
 import ProfileTokenUsage from './ProfileTokenUsage.jsx'
+import SettingsDialog from './SettingsDialog.jsx'
 import { initLocale } from './i18n/locale.js'
 import { useLocale } from './i18n/useLocale.js'
 import { shouldSkipOnboarding } from './onboardGate.js'
@@ -52,15 +42,13 @@ function buildAdminLabels(t) {
     'group-chats': t('nav.groupChats'),
     'legacy-memories': t('nav.legacyMemories'),
     'audit-agents': t('nav.auditAgents'),
+    'audit-leader': t('nav.auditLeader'),
     profile: t('nav.profile'),
     plans: t('nav.plans'),
     memos: t('nav.memos'),
     analytics: t('nav.analytics'),
     'remote-relay': t('nav.remoteRelay'),
-    'network-allowlist': t('nav.networkAllowlist'),
     settings: t('nav.settings'),
-    app: t('nav.app'),
-    manual: t('nav.manual'),
     changelog: t('nav.changelog'),
   }
 }
@@ -79,30 +67,34 @@ export default function App() {
   const [openAgentSettings, setOpenAgentSettings] = useState(false)
   const [openHire, setOpenHire] = useState(false)
   const [jumpWorkflowRunId, setJumpWorkflowRunId] = useState(0)
-  const [loginOpen, setLoginOpen] = useState(false)
   const [needsRegister, setNeedsRegister] = useState(false)
   const [loginUser, setLoginUser] = useState('')
   const [loginPass, setLoginPass] = useState('')
   const [loginConfirm, setLoginConfirm] = useState('')
   const [showOnboard, setShowOnboard] = useState(false)
   const [onboardChecking, setOnboardChecking] = useState(() => !localStorage.getItem(ONBOARD_KEY) && !localStorage.getItem(AUTH_TOKEN_KEY))
-  const [guideLogin, setGuideLogin] = useState(false)
   const [loginErr, setLoginErr] = useState('')
   const [loginBusy, setLoginBusy] = useState(false)
   const [authChecking, setAuthChecking] = useState(!!localStorage.getItem(AUTH_TOKEN_KEY))
   const [clPage, setClPage] = useState(1) // 版本变更记录分页
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [modernSidebarCollapsed, setModernSidebarCollapsed] = useState(() => localStorage.getItem(MODERN_SIDEBAR_KEY) === '1')
   const bgTokenRef = useRef('') // 登出后后台任务继续用的 token
 
+  // App 构建控制台已下线，清理旧版本遗留的本机 Xcode 路径缓存。
+  useEffect(() => {
+    localStorage.removeItem('atolla.ios.xcodePath')
+  }, [])
+
   // 带管理员 JWT 的请求头(登出后若有后台任务则用 bgToken)
-  function authHeaders(extra = {}) {
+  const authHeaders = useCallback((extra = {}) => {
     const h = { ...extra }
     const tok = authToken || bgTokenRef.current
     if (tok) h.Authorization = `Bearer ${tok}`
     return h
-  }
+  }, [authToken])
 
-  // 清登录态并回对话页(不中断后台数字员工 SSE)
+  // 清登录态并回登录页（不中断后台数字员工 SSE）。
   function clearAuth(msg) {
     if (anyAgentLoading() && authToken) {
       bgTokenRef.current = authToken
@@ -111,7 +103,7 @@ export default function App() {
     setAuthToken('')
     setUsername('')
     setView('chat')
-    setLoginOpen(false)
+    setSettingsOpen(false)
     if (msg) setLoginErr(msg)
   }
 
@@ -221,19 +213,22 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authToken])
 
-  /** 打开登录框时询问是否还要注册首位管理员。 */
-  function openLogin() {
-    setLoginErr('')
-    setLoginOpen(true)
+  // 未登录入口直接展示认证页；进入前确认是登录还是首位管理员注册。
+  useEffect(() => {
+    if (authToken || onboardChecking || showOnboard) return undefined
+    let cancelled = false
     fetch(`${API}/auth/setup`)
-      .then((r) => r.json())
-      .then((d) => {
-        const need = !!d.needs_register
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) throw new Error(data.error || '初始化状态读取失败')
+        if (cancelled) return
+        const need = !!data.needs_register
         setNeedsRegister(need)
-        if (!need && !loginUser) setLoginUser('tianhaowen')
+        if (!need) setLoginUser((value) => value || 'tianhaowen')
       })
-      .catch(() => {})
-  }
+      .catch(() => { if (!cancelled) setLoginErr('无法连接 Atolla 服务，请确认后端已启动') })
+    return () => { cancelled = true }
+  }, [authToken, onboardChecking, showOnboard])
 
   /** 注册首位管理员并进入后台。 */
   async function doRegister(e) {
@@ -305,9 +300,7 @@ export default function App() {
     setUsername(d.username || loginUser.trim())
     setLoginPass('')
     setLoginConfirm('')
-    setLoginOpen(false)
     setShowOnboard(false)
-    setGuideLogin(false)
     setAdminMenu('agents')
     setView('admin')
     setLoginErr('')
@@ -348,6 +341,11 @@ export default function App() {
 
   // —— 管理菜单 ——
   function switchAdminMenu(id) {
+    if (id === 'settings') {
+      setSettingsOpen(true)
+      return
+    }
+    setSettingsOpen(false)
     setAdminMenu(id)
     if (id === 'changelog') setClPage(1)
   }
@@ -362,7 +360,11 @@ export default function App() {
   }
 
   if (authChecking || onboardChecking) {
-    return <div className="app"><p className="empty">{authChecking ? '校验登录中…' : '准备中…'}</p></div>
+    return (
+      <div className="app app-launch-host">
+        <AtollaLaunchScreen message={authChecking ? '正在验证本机身份' : '正在启动 Atolla'} />
+      </div>
+    )
   }
 
   // 管理台布局
@@ -372,7 +374,7 @@ export default function App() {
         <div className="admin-layout">
           <main className={`admin-main${adminMenu !== 'agents' ? ` modern-module-open${modernSidebarCollapsed ? ' sidebar-collapsed' : ''}` : ''}`}>
             {adminMenu !== 'agents' && (
-              <div className="modern-module-bar">
+              <div className={`modern-module-bar${adminMenu === 'agents-manage' ? ' dh-module-bar' : ''}`}>
                 <button type="button" onClick={() => switchAdminMenu('agents')}>← 返回对话</button>
                 <strong>{menuLabel(adminMenu)}</strong>
               </div>
@@ -384,6 +386,7 @@ export default function App() {
                 active={adminMenu === 'audit-agents'}
               />
             )}
+            {adminMenu === 'audit-leader' && <LeaderDispatchAudit authHeaders={authHeaders} onUnauthorized={() => clearAuth('登录已过期')} />}
             {adminMenu === 'profile' && (
               <ProfileTokenUsage
                 authHeaders={authHeaders}
@@ -409,7 +412,6 @@ export default function App() {
                 onApprovalFocusConsumed={() => setFocusApprovalRequestId('')}
                 onHireConsumed={() => setOpenHire(false)}
                 onLogout={doLogout}
-                onOpenFrontend={() => setView('chat')}
                 onOpenMenu={switchAdminMenu}
                 onOpenWorkflowRun={(runId) => { setJumpWorkflowRunId(runId); switchAdminMenu('plans') }}
                 onOpenGroupChat={(groupId) => { setFocusGroupId(Number(groupId) || 0); switchAdminMenu('group-chats') }}
@@ -450,74 +452,6 @@ export default function App() {
               onUnauthorized={() => clearAuth('登录已过期')}
               active={adminMenu === 'remote-relay'}
             />
-            {/* 安装 JEV/灵动岛可能持续数分钟；仅隐藏而不卸载设置页，避免切换菜单后丢失安装进度与错误。 */}
-            <section
-              className="settings-page"
-              style={{ display: adminMenu === 'settings' ? undefined : 'none' }}
-            >
-                <h2 className="settings-page-title">{t('settings.title')}</h2>
-                <LanguageSettings />
-                <FileOpenSettings
-                  authHeaders={authHeaders}
-                  onUnauthorized={() => clearAuth('登录已过期')}
-                  active={adminMenu === 'settings'}
-                />
-                <NotifySettings
-                  authHeaders={authHeaders}
-                  onUnauthorized={() => clearAuth('登录已过期')}
-                  active={adminMenu === 'settings'}
-                />
-                <GitHubIdeaSettings
-                  authHeaders={authHeaders}
-                  onUnauthorized={() => clearAuth('登录已过期')}
-                  active={adminMenu === 'settings'}
-                />
-                <WatchdogSettings
-                  authHeaders={authHeaders}
-                  onUnauthorized={() => clearAuth('登录已过期')}
-                  active={adminMenu === 'settings'}
-                />
-                <RuntimeSettings
-                  authHeaders={authHeaders}
-                  onUnauthorized={() => clearAuth('登录已过期')}
-                  active={adminMenu === 'settings'}
-                />
-                <IslandSettings
-                  authHeaders={authHeaders}
-                  onUnauthorized={() => clearAuth('登录已过期')}
-                  active={adminMenu === 'settings'}
-                />
-                <JevSettings
-                  authHeaders={authHeaders}
-                  onUnauthorized={() => clearAuth('登录已过期')}
-                  active={adminMenu === 'settings'}
-                />
-                <EngineSettings
-                  authHeaders={authHeaders}
-                  onUnauthorized={() => clearAuth('登录已过期')}
-                  active={adminMenu === 'settings'}
-                />
-                <DbSettings
-                  authHeaders={authHeaders}
-                  onUnauthorized={() => clearAuth('登录已过期')}
-                  active={adminMenu === 'settings'}
-                />
-            </section>
-            {adminMenu === 'network-allowlist' && (
-              <NetworkPolicyPanel
-                authHeaders={authHeaders}
-                onUnauthorized={() => clearAuth('登录已过期')}
-                active={adminMenu === 'network-allowlist'}
-              />
-            )}
-            {/* App 构建页：任务可能持续数分钟，隐藏而不卸载以保留日志 */}
-            <div style={{ display: adminMenu === 'app' ? undefined : 'none' }}>
-              <AppPanel
-                authHeaders={authHeaders}
-                onUnauthorized={() => clearAuth('登录已过期')}
-                active={adminMenu === 'app'}
-              />
-            </div>
             <div style={{ display: adminMenu === 'plans' ? 'block' : 'none' }}>
               <WorkflowPanel
                 authHeaders={authHeaders}
@@ -526,7 +460,6 @@ export default function App() {
                 onJumpConsumed={() => setJumpWorkflowRunId(0)}
               />
             </div>
-            {adminMenu === 'manual' && <ProductManual />}
             {adminMenu === 'changelog' && (() => {
               const total = CHANGELOG.length
               const pages = Math.max(1, Math.ceil(total / CHANGELOG_PAGE_SIZE))
@@ -554,7 +487,7 @@ export default function App() {
                 </section>
               )
             })()}
-            {!['audit-agents', 'profile', 'agents', 'agents-manage', 'group-chats', 'legacy-memories', 'remote-relay', 'network-allowlist', 'settings', 'app', 'plans', 'manual', 'changelog'].includes(adminMenu) && (
+            {!['audit-agents', 'audit-leader', 'profile', 'agents', 'agents-manage', 'group-chats', 'legacy-memories', 'remote-relay', 'settings', 'plans', 'changelog'].includes(adminMenu) && (
               <section className="admin-placeholder">
                 <h2>{menuLabel(adminMenu)}</h2>
                 <p>即将开放</p>
@@ -562,6 +495,12 @@ export default function App() {
             )}
           </main>
         </div>
+        <SettingsDialog
+          open={settingsOpen}
+          authHeaders={authHeaders}
+          onUnauthorized={() => clearAuth('登录已过期')}
+          onClose={() => setSettingsOpen(false)}
+        />
         {/* 始终挂载：数字人页内 sticky 审批卡可能被滚出/会话错位；浮层兜底保证 PC 可见可裁决 */}
         <ManagedAgentPermOverlay
           authHeaders={authHeaders}
@@ -583,45 +522,23 @@ export default function App() {
         <EngineOnboarding onReady={() => {
           localStorage.setItem(ONBOARD_KEY, '1')
           setShowOnboard(false)
-          setGuideLogin(true)
         }} />
       )}
-      <PublicHome
-        authToken={authToken}
-        guideLogin={guideLogin && !authToken}
-        onLogin={openLogin}
-        onOpenAdmin={() => { setView('admin'); setAdminMenu('agents') }}
-      />
-
-      {loginOpen && (
-        <div className="modal-mask" onClick={() => !loginBusy && setLoginOpen(false)}>
-          <form className="modal-card" onClick={(e) => e.stopPropagation()} onSubmit={doLogin}>
-            <h2>{needsRegister ? '注册管理员' : '管理员登录'}</h2>
-            {needsRegister && <p className="engine-note">首次登录需要先注册，这个账号将成为本机管理员。</p>}
-            <label>
-              账号
-              <input value={loginUser} onChange={(e) => setLoginUser(e.target.value)} autoComplete="username" disabled={loginBusy} />
-            </label>
-            <label>
-              密码
-              <input type="password" value={loginPass} onChange={(e) => setLoginPass(e.target.value)} autoComplete={needsRegister ? 'new-password' : 'current-password'} disabled={loginBusy} />
-            </label>
-            {needsRegister && (
-              <label>
-                确认密码
-                <input type="password" value={loginConfirm} onChange={(e) => setLoginConfirm(e.target.value)} autoComplete="new-password" disabled={loginBusy} />
-              </label>
-            )}
-            {loginErr && <p className="login-err">{loginErr}</p>}
-            <div className="modal-actions">
-              <button type="button" disabled={loginBusy} onClick={() => setLoginOpen(false)}>取消</button>
-              <button type="submit" disabled={loginBusy}>{loginBusy ? '提交中…' : (needsRegister ? '注册并进入' : '登录')}</button>
-            </div>
-          </form>
-        </div>
+      {!showOnboard && (
+        <AtollaLogin
+          needsRegister={needsRegister}
+          username={loginUser}
+          password={loginPass}
+          confirmPassword={loginConfirm}
+          busy={loginBusy}
+          error={loginErr}
+          setupLoading={onboardChecking || authChecking}
+          onUsernameChange={setLoginUser}
+          onPasswordChange={setLoginPass}
+          onConfirmPasswordChange={setLoginConfirm}
+          onSubmit={doLogin}
+        />
       )}
-
-      <footer className="app-footer ph-footer">当前版本 {CURRENT_VERSION}</footer>
       {/* 数字人面板仅挂一份：菜单切换用 display:none 保活 SSE；勿再挂隐藏副本，否则双实例抢选中/串会话 */}
       <ManagedAgentPermOverlay
         authHeaders={authHeaders}

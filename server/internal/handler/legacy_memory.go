@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -81,6 +82,27 @@ func (h *Handler) AdminLegacyMemoryClaim(c *gin.Context) {
 	}
 	if err := h.svc.ClaimLegacyMemory(c.Request.Context(), id, body.AgentID); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// AdminLegacyMemoryDelete DELETE /api/admin/legacy-memories/:id
+func (h *Handler) AdminLegacyMemoryDelete(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	if id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bad id"})
+		return
+	}
+	if err := h.svc.DeleteLegacyMemory(c.Request.Context(), id); err != nil {
+		switch {
+		case errors.Is(err, store.ErrLegacyMemoryNotDeletable):
+			c.JSON(http.StatusConflict, gin.H{"error": "已认领或已挂载的记忆不能删除"})
+		case strings.Contains(err.Error(), "not found"):
+			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+		default:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		}
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true})

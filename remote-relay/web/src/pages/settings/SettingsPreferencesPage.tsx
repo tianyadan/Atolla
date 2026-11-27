@@ -13,8 +13,7 @@ import { useLocale } from '../../i18n/useLocale'
 import { isInstanceOnline } from '../../utils/instance'
 
 /**
- * Preferences entry: pick an unlocked computer, then open its Notify/JEV settings.
- * Keeps existing InstanceSettings capabilities without reimplementing them.
+ * Preferences entry: pick an unlocked computer, then open its notification settings.
  */
 export function SettingsPreferencesPage() {
   const navigate = useNavigate()
@@ -44,7 +43,7 @@ export function SettingsPreferencesPage() {
   }, [navigate])
 
   return (
-    <PageShell title={t('settings.preferencesNotifyJev')} backTo="/settings">
+    <PageShell title={t('settings.preferencesNotify')} backTo="/settings">
       <SettingsPageBody>
         <p className="ios-settings-hint">{t('settings.preferencesHint')}</p>
         {error ? <p className="error-banner">{error}</p> : null}

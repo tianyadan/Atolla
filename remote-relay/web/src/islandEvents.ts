@@ -1,5 +1,6 @@
 import type { PublicMirrorAgent, PublicMirrorPermission } from './api'
 import { resolveMirrorJellyColor } from './jelly/jellyColor'
+import { resolveMirrorAvatarPackRef } from './jelly/avatarPack'
 import { agentBusy, agentTaskPlanEnabled } from './utils/agentStatus'
 
 export type IslandEventKind = 'error' | 'approval' | 'running' | 'completed' | 'task_plan'
@@ -30,6 +31,9 @@ export type IslandEvent = {
   workStatus?: string
   summary?: string
   jellyColor?: string
+  avatarPackId?: string
+  avatarPackVersion?: number
+  avatarPackChecksum?: string
   /** 任务规划重点模式字段 */
   taskPlan?: IslandTaskPlan
 }
@@ -141,6 +145,7 @@ function parseTaskPlan(payload: Record<string, unknown> | null | undefined): Isl
 function eventBase(instanceId: string, row: PublicMirrorAgent) {
   const payload = row.payload ?? {}
   const conversationId = optionalPositiveInt(payload.conversation_id)
+  const pack = resolveMirrorAvatarPackRef(row)
   return {
     instanceId,
     agentId: row.agent_id,
@@ -148,6 +153,9 @@ function eventBase(instanceId: string, row: PublicMirrorAgent) {
     department: String(payload.folder_name || '').trim() || '未分组',
     conversationId: conversationId && conversationId > 0 ? conversationId : undefined,
     jellyColor: resolveMirrorJellyColor(row),
+    avatarPackId: pack?.packId,
+    avatarPackVersion: pack?.version,
+    avatarPackChecksum: pack?.checksum,
   }
 }
 

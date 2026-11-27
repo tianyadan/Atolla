@@ -6,13 +6,15 @@ import "context"
 type NotifyPrefs struct {
 	TaskDone     bool `json:"task_done"`
 	Permission   bool `json:"permission"`
+	CLICompleted bool `json:"cli_completed"`
 	BarkVerified bool `json:"bark_verified"`
 }
 
 const (
-	notifyPrefTaskDone      = "notify_task_done"
-	notifyPrefPermission    = "notify_permission"
-	notifyPrefBarkVerified  = "notify_bark_verified"
+	notifyPrefTaskDone     = "notify_task_done"
+	notifyPrefPermission   = "notify_permission"
+	notifyPrefCLICompleted = "notify_cli_done"
+	notifyPrefBarkVerified = "notify_bark_verified"
 )
 
 // EnsureNotifyPrefsSchema 创建实例级键值表；新实例种子为关闭，已有数据不覆盖。
@@ -28,17 +30,17 @@ func (s *Store) EnsureNotifyPrefsSchema(ctx context.Context) error {
 	}
 	q := s.insertOnConflictDoNothing(
 		`app_settings (k, v)`,
-		`(?, '0'), (?, '0'), (?, '0')`,
+		`(?, '0'), (?, '0'), (?, '0'), (?, '0')`,
 		`k`,
 	)
-	if _, err := s.db.ExecContext(ctx, q, notifyPrefTaskDone, notifyPrefPermission, notifyPrefBarkVerified); err != nil {
+	if _, err := s.db.ExecContext(ctx, q, notifyPrefTaskDone, notifyPrefPermission, notifyPrefCLICompleted, notifyPrefBarkVerified); err != nil {
 		return err
 	}
 	// 已开启任一通知的旧实例视为已验证，避免升级后被锁死。
 	var onCount int
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM app_settings WHERE k IN (?, ?) AND v != '0'`,
-		notifyPrefTaskDone, notifyPrefPermission,
+		`SELECT COUNT(*) FROM app_settings WHERE k IN (?, ?, ?) AND v != '0'`,
+		notifyPrefTaskDone, notifyPrefPermission, notifyPrefCLICompleted,
 	).Scan(&onCount); err != nil {
 		return err
 	}
@@ -53,8 +55,8 @@ func (s *Store) EnsureNotifyPrefsSchema(ctx context.Context) error {
 func (s *Store) GetNotifyPrefs(ctx context.Context) (NotifyPrefs, error) {
 	out := NotifyPrefs{}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT k, v FROM app_settings WHERE k IN (?, ?, ?)`,
-		notifyPrefTaskDone, notifyPrefPermission, notifyPrefBarkVerified)
+		`SELECT k, v FROM app_settings WHERE k IN (?, ?, ?, ?)`,
+		notifyPrefTaskDone, notifyPrefPermission, notifyPrefCLICompleted, notifyPrefBarkVerified)
 	if err != nil {
 		return out, err
 	}
@@ -70,6 +72,8 @@ func (s *Store) GetNotifyPrefs(ctx context.Context) (NotifyPrefs, error) {
 			out.TaskDone = on
 		case notifyPrefPermission:
 			out.Permission = on
+		case notifyPrefCLICompleted:
+			out.CLICompleted = on
 		case notifyPrefBarkVerified:
 			out.BarkVerified = on
 		}
@@ -82,7 +86,10 @@ func (s *Store) SaveNotifyPrefs(ctx context.Context, p NotifyPrefs) error {
 	if _, err := s.upsertNotifyPref(ctx, notifyPrefTaskDone, p.TaskDone); err != nil {
 		return err
 	}
-	_, err := s.upsertNotifyPref(ctx, notifyPrefPermission, p.Permission)
+	if _, err := s.upsertNotifyPref(ctx, notifyPrefPermission, p.Permission); err != nil {
+		return err
+	}
+	_, err := s.upsertNotifyPref(ctx, notifyPrefCLICompleted, p.CLICompleted)
 	return err
 }
 

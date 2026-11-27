@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import SettingsFold from './SettingsFold.jsx'
+import SettingsSelect from './SettingsSelect.jsx'
 import { LOCALES } from './i18n/locale.js'
 import { useLocale } from './i18n/useLocale.js'
 
@@ -19,18 +20,12 @@ export default function LanguageSettings() {
         <div className="ma-capsule-text">
           <span className="ma-capsule-label">{t('settings.languageLabel')}</span>
         </div>
-        <select
-          className="settings-locale-select"
+        <SettingsSelect
           value={locale}
-          aria-label={t('settings.languageLabel')}
-          onChange={(e) => setLocale(e.target.value)}
-        >
-          {LOCALES.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.label}
-            </option>
-          ))}
-        </select>
+          ariaLabel={t('settings.languageLabel')}
+          options={LOCALES.map((item) => ({ value: item.id, label: item.label }))}
+          onChange={setLocale}
+        />
       </div>
     </SettingsFold>
   )

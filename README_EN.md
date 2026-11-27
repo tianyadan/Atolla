@@ -4,12 +4,14 @@
 
 Run a fleet of digital colleagues on your own machine. Each colleague is a local Claude, Codex, or Cursor Agent. They work inside workspaces you allow, and they ask before doing anything risky.
 
-Current release: **v0.6.11**.
+Current release: **v0.7.0**.
 
-**v0.6.11 highlights:**
-- Import, preview, and apply custom pixel avatar packs for digital colleagues.
-- Clearer colleague management and task-handling flows across settings and chat.
-- More reliable cross-device avatar sync and offline fallback.
+**v0.7.0 highlights:**
+- Leader orchestration, per-agent MCP controls, and unified CLI hook notifications.
+- Custom pixel avatar packs across desktop, relay, mobile app, and Dynamic Island with offline fallback.
+- Redesigned settings, colleague management, skill store, and memory book interfaces with redundant app-building and manual pages removed.
+- More reliable desktop and mobile queues, chat recovery, and complete command runtime details with real durations.
+- Corrected Codex and Cursor usage reporting plus stronger multi-engine state synchronization.
 
 ![Atolla architecture](docs/architecture/atolla-architecture.png)
 

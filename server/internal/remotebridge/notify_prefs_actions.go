@@ -37,7 +37,16 @@ func handleNotifyPrefsUpdate(ec *ExecContext) (any, error) {
 	if !ok1 || !ok2 {
 		return nil, fmt.Errorf("task_done and permission booleans required")
 	}
-	prefs := store.NotifyPrefs{TaskDone: taskDone, Permission: permission}
+	current, err := ec.Runtime.GetNotifyPrefs(ec.Context)
+	if err != nil {
+		return nil, err
+	}
+	current.TaskDone = taskDone
+	current.Permission = permission
+	if cliDone, ok := payloadBool(ec.Payload, "cli_completed"); ok {
+		current.CLICompleted = cliDone
+	}
+	prefs := store.NotifyPrefs{TaskDone: current.TaskDone, Permission: current.Permission, CLICompleted: current.CLICompleted}
 	if err := ec.Runtime.SaveNotifyPrefs(ec.Context, prefs); err != nil {
 		return nil, err
 	}

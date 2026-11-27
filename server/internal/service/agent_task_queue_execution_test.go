@@ -93,3 +93,39 @@ func TestContinueTaskQueueDoesNotRedispatchExecutingTask(t *testing.T) {
 		t.Fatalf("normalized view=%+v err=%v", view, err)
 	}
 }
+
+func TestPrioritizeAgentTaskNextDoesNotInterruptRunning(t *testing.T) {
+	st, err := store.NewWithDriver(store.DriverSQLite, filepath.Join(t.TempDir(), "queue-next.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{Store: st}
+	ctx := t.Context()
+	a, _ := st.InsertAgentTaskQueue(ctx, store.AgentTaskQueueItem{AgentID: 3, Status: store.TaskExecuting, Question: "正在做 A"})
+	b, _ := st.InsertAgentTaskQueue(ctx, store.AgentTaskQueueItem{AgentID: 3, Status: store.TaskQueued, Question: "待做 B", Position: 1})
+	c, _ := st.InsertAgentTaskQueue(ctx, store.AgentTaskQueueItem{AgentID: 3, Status: store.TaskQueued, Question: "待做 C", Position: 2})
+	if err := svc.PrioritizeAgentTaskNext(ctx, 3, c); err != nil {
+		t.Fatal(err)
+	}
+	if cur, err := st.GetRunningAgentTask(ctx, 3); err != nil || cur == nil || cur.ID != a || cur.Status != store.TaskExecuting {
+		t.Fatalf("current execution interrupted: %+v %v", cur, err)
+	}
+	if err := svc.PrioritizeAgentTaskNext(ctx, 9, c); err == nil {
+		t.Fatal("cross-agent task reprioritized")
+	}
+	if ok, err := st.CompleteAgentTaskRunning(ctx, a, store.TaskDone, ""); err != nil || !ok {
+		t.Fatalf("complete A: %v %v", ok, err)
+	}
+	for _, id := range []int64{c, b} {
+		var item *store.AgentTaskQueueItem
+		if id == c {
+			item, err = st.ClaimPausedAgentTask(ctx, 3)
+		} else {
+			item, err = st.ClaimQueuedAgentTask(ctx, 3)
+		}
+		if err != nil || item == nil || item.ID != id || item.ResumeHint {
+			t.Fatalf("next want=%d item=%+v err=%v", id, item, err)
+		}
+		_, _ = st.CompleteAgentTaskRunning(ctx, id, store.TaskDone, "")
+	}
+}

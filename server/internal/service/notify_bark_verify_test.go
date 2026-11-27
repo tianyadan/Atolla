@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"atolla/server/internal/notify"
 	"atolla/server/internal/store"
 )
 
@@ -17,6 +18,27 @@ func openNotifyPrefsTestStore(t *testing.T) *store.Store {
 		t.Fatalf("open store: %v", err)
 	}
 	return st
+}
+
+func TestLeaderPartialPreemptNotificationRespectsPrefsAndDeduplicates(t *testing.T) {
+	ctx := context.Background()
+	st := openNotifyPrefsTestStore(t)
+	s := &Service{Store: st, Notify: notify.New("/usr/bin/true", true)}
+	if s.notifyLeaderPartialPreempt(1, "action-1", 2, 3) {
+		t.Fatal("未验证 Bark 时不能推送")
+	}
+	if err := st.SetBarkVerified(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if s.notifyLeaderPartialPreempt(1, "action-1", 2, 3) {
+		t.Fatal("未开启任务通知时不能推送")
+	}
+	if err := s.SaveNotifyPrefs(ctx, store.NotifyPrefs{TaskDone: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.notifyLeaderPartialPreempt(1, "action-1", 2, 3) || s.notifyLeaderPartialPreempt(1, "action-1", 2, 3) {
+		t.Fatal("部分成功应仅按动作 ID 推送一次")
+	}
 }
 
 func TestConfirmNotifyBarkOTPSuccess(t *testing.T) {
@@ -51,6 +73,25 @@ func TestSaveNotifyPrefsRequiresBarkVerified(t *testing.T) {
 	}
 	if err := s.SaveNotifyPrefs(context.Background(), store.NotifyPrefs{TaskDone: true}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSaveCLICompletedNotifyRequiresBarkVerified(t *testing.T) {
+	st := openNotifyPrefsTestStore(t)
+	s := &Service{Store: st}
+	err := s.SaveNotifyPrefs(context.Background(), store.NotifyPrefs{CLICompleted: true})
+	if err == nil || !strings.Contains(err.Error(), "Bark 验证") {
+		t.Fatalf("want unverified error, got %v", err)
+	}
+	if err := st.SetBarkVerified(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveNotifyPrefs(context.Background(), store.NotifyPrefs{CLICompleted: true}); err != nil {
+		t.Fatal(err)
+	}
+	prefs, err := st.GetNotifyPrefs(context.Background())
+	if err != nil || !prefs.CLICompleted {
+		t.Fatalf("cli_completed not saved: %+v err=%v", prefs, err)
 	}
 }
 

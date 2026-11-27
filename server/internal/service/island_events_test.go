@@ -44,7 +44,10 @@ func TestBuildIslandEventsTerminalAndRunning(t *testing.T) {
 	agents := []store.ManagedAgent{
 		{ID: 1, Name: "完成员工", FolderName: "设计部", TaskUnread: true, TaskUnreadKind: "completed", TaskUnreadAt: &completedAt, TaskUnreadDurationMs: 65000, TaskUnreadSummary: "已交付"},
 		{ID: 2, Name: "报错员工", FolderName: "研发部", TaskUnread: true, TaskUnreadKind: "error", TaskUnreadAt: &errorAt, TaskUnreadDurationMs: 8000, TaskUnreadSummary: "编译失败"},
-		{ID: 3, Name: "运行员工", Status: "running", RunStartedAt: &startedAt},
+		{
+			ID: 3, Name: "运行员工", Status: "running", RunStartedAt: &startedAt,
+			AvatarPackID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", AvatarPackVersion: 2,
+		},
 		{ID: 4, Name: "脏快照", TaskUnread: true, TaskUnreadKind: "unknown", TaskUnreadAt: &completedAt},
 	}
 
@@ -77,6 +80,9 @@ func TestBuildIslandEventsTerminalAndRunning(t *testing.T) {
 	}
 	if got[2].Kind != IslandEventRunning || got[2].OccurredAt != startedAt.Format(time.RFC3339) {
 		t.Fatalf("unexpected running event: %+v", got[2])
+	}
+	if got[2].AvatarPackID != "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" || got[2].AvatarPackVersion != 2 {
+		t.Fatalf("running event avatar ref=%q/%d", got[2].AvatarPackID, got[2].AvatarPackVersion)
 	}
 	if got[2].Summary == "" || got[2].PlanPhase != TaskPhaseRunning || got[2].Progress != 5 {
 		t.Fatalf("expected task plan on running event: %+v", got[2])

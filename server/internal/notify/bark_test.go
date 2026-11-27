@@ -1,6 +1,31 @@
 package notify
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
+
+func TestPushSyncFailureCanRetrySameKey(t *testing.T) {
+	n := New("echo", true)
+	calls := 0
+	n.runner = func(string, ...string) error {
+		calls++
+		if calls == 1 {
+			return errors.New("offline")
+		}
+		return nil
+	}
+	card := Card{DedupeKey: "leader:task:1", Body: "status"}
+	if err := n.PushSync(card); err == nil {
+		t.Fatal("first send should fail")
+	}
+	if err := n.PushSync(card); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if err := n.PushSync(card); err == nil || calls != 2 {
+		t.Fatalf("delivered key replay: %v, calls=%d", err, calls)
+	}
+}
 
 func TestNotifyDedupe(t *testing.T) {
 	n := New("echo", true)

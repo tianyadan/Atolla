@@ -8,5 +8,6 @@ class AtollaBridgeViewController: CAPBridgeViewController {
     bridge?.registerPluginInstance(AtollaIslandPlugin())
     bridge?.registerPluginInstance(AtollaCredentialPlugin())
     bridge?.registerPluginInstance(AtollaUsagePlugin())
+    bridge?.registerPluginInstance(AtollaAvatarPacksPlugin())
   }
 }

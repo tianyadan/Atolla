@@ -9,22 +9,24 @@ import (
 
 // AgentConversationSummary 是现代工作台最近对话列表的最小完整视图。
 type AgentConversationSummary struct {
-	ID             int64     `json:"id"`
-	AgentID        int64     `json:"agent_id"`
-	AgentName      string    `json:"agent_name"`
-	Engine         string    `json:"engine"`
-	JellyColor     string    `json:"jelly_color"`
-	GroupName      string    `json:"group_name"`
-	AgentStatus    string    `json:"agent_status"`
-	TaskUnread     bool      `json:"task_unread"`
-	TaskUnreadKind string    `json:"task_unread_kind"`
-	Title          string    `json:"title"`
-	Preview        string    `json:"preview"`
-	Pinned         bool      `json:"pinned"`
-	Archived       bool      `json:"archived"`
-	Active         bool      `json:"active"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID                int64     `json:"id"`
+	AgentID           int64     `json:"agent_id"`
+	AgentName         string    `json:"agent_name"`
+	Engine            string    `json:"engine"`
+	JellyColor        string    `json:"jelly_color"`
+	AvatarPackID      string    `json:"avatar_pack_id"`
+	AvatarPackVersion int       `json:"avatar_pack_version"`
+	GroupName         string    `json:"group_name"`
+	AgentStatus       string    `json:"agent_status"`
+	TaskUnread        bool      `json:"task_unread"`
+	TaskUnreadKind    string    `json:"task_unread_kind"`
+	Title             string    `json:"title"`
+	Preview           string    `json:"preview"`
+	Pinned            bool      `json:"pinned"`
+	Archived          bool      `json:"archived"`
+	Active            bool      `json:"active"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 // AgentConversationPatch 只更新显式传入的字段，避免部分更新覆盖其他偏好。
@@ -36,6 +38,7 @@ type AgentConversationPatch struct {
 
 const agentConversationSelect = `
 	SELECT c.id, c.agent_id, a.name, a.engine, IFNULL(a.jelly_color,''),
+	       IFNULL(a.avatar_pack_id,''), IFNULL(a.avatar_pack_version,0),
 	       IFNULL(f.name,'未分组'), IFNULL(a.status,'idle'),
 	       IFNULL(a.task_unread,0), IFNULL(a.task_unread_kind,''),
 	       COALESCE(NULLIF(TRIM(c.title),''), NULLIF(LEFT((
@@ -72,6 +75,7 @@ func (s *Store) ListAgentConversations(ctx context.Context, limit int, includeAr
 		var item AgentConversationSummary
 		if err := rows.Scan(
 			&item.ID, &item.AgentID, &item.AgentName, &item.Engine, &item.JellyColor,
+			&item.AvatarPackID, &item.AvatarPackVersion,
 			&item.GroupName, &item.AgentStatus, &item.TaskUnread, &item.TaskUnreadKind,
 			&item.Title, &item.Preview, &item.Pinned, &item.Archived, &item.Active,
 			&item.CreatedAt, &item.UpdatedAt,
@@ -177,6 +181,7 @@ func (s *Store) getAgentConversation(ctx context.Context, agentID, conversationI
 	var item AgentConversationSummary
 	if err := row.Scan(
 		&item.ID, &item.AgentID, &item.AgentName, &item.Engine, &item.JellyColor,
+		&item.AvatarPackID, &item.AvatarPackVersion,
 		&item.GroupName, &item.AgentStatus, &item.TaskUnread, &item.TaskUnreadKind,
 		&item.Title, &item.Preview, &item.Pinned, &item.Archived, &item.Active,
 		&item.CreatedAt, &item.UpdatedAt,

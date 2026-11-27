@@ -116,6 +116,7 @@ export AVATAR_PERMISSION_ENABLED="${AVATAR_PERMISSION_ENABLED:-1}"
 export AVATAR_PERMISSION_WAIT_SEC="${AVATAR_PERMISSION_WAIT_SEC:-120}"
 export AVATAR_REVIEW_TIMEOUT_SEC="${AVATAR_REVIEW_TIMEOUT_SEC:-20}"
 export AVATAR_HOOK_BIN="${AVATAR_HOOK_BIN:-$ROOT/server/bin/avatar-hook}"
+export ATOLLA_CLI_HOOK_BIN="${ATOLLA_CLI_HOOK_BIN:-$ROOT/server/bin/atolla-cli-hook}"
 export AVATAR_NOTIFY_SCRIPT="${AVATAR_NOTIFY_SCRIPT:-$ROOT/scripts/notify-bark-card.sh}"
 export AVATAR_BARK_NOTIFY="${AVATAR_BARK_NOTIFY:-1}"
 export AVATAR_BACKEND_URL="${AVATAR_BACKEND_URL:-http://127.0.0.1:${PORT}}"
@@ -140,6 +141,9 @@ if [ -z "$BIN" ]; then
   if [ ! -x "$ROOT/server/bin/avatar-hook" ]; then
     (cd "$ROOT/server" && go build -o bin/avatar-hook ./cmd/avatar-hook) 2>/dev/null \
       || export AVATAR_PERMISSION_ENABLED=0
+  fi
+  if [ ! -x "$ROOT/server/bin/atolla-cli-hook" ]; then
+    (cd "$ROOT/server" && go build -o bin/atolla-cli-hook ./cmd/atolla-cli-hook) 2>/dev/null || true
   fi
   (cd "$ROOT/server" && go build -o "$HOME_BIN" .) || (cd "$ROOT/server" && go build -o "$REPO_BIN" .)
   if [ -x "$HOME_BIN" ]; then

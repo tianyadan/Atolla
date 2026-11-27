@@ -20,14 +20,17 @@ enum JellyAnimState {
 
 struct JellyAvatarView: View {
   let color: String
+  var avatarPackId: String = ""
+  var avatarPackVersion: Int = 0
+  var avatarPackChecksum: String = ""
   var size: CGFloat = 22
   var state: JellyAnimState = .working
   /// 跳动相位：working 用 0=落地 / 1=腾空；由 App Timer 约 0.3s 翻转一次
   var animPhase: Int = 0
 
   private let frames = 8
-  /// v2：8 列 × 7 行
-  private let actionRows = 7
+  /// atolla.avatar-pack.v1：8 列 × 9 行
+  private let actionRows = 9
   /// 逻辑格（与 PC --jelly-cell = size/16 一致）
   private var cell: CGFloat { size / 16 }
 
@@ -104,7 +107,12 @@ struct JellyAvatarView: View {
 
   @ViewBuilder
   private var spriteOrFallback: some View {
-    if let sheet = JellySpriteStore.image(color: safeColor) {
+    if let sheet = JellySpriteStore.customImage(
+      packId: avatarPackId,
+      version: avatarPackVersion,
+      checksum: avatarPackChecksum,
+      displaySize: size
+    ) ?? JellySpriteStore.image(color: safeColor) {
       Image(uiImage: sheet)
         .interpolation(.none)
         .resizable()
@@ -175,5 +183,22 @@ enum JellySpriteStore {
       return sharp
     }
     return nil
+  }
+
+  static func customImage(packId: String, version: Int, checksum: String, displaySize: CGFloat) -> UIImage? {
+    guard !packId.isEmpty, version > 0,
+          packId.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil,
+          checksum.range(of: "^[a-fA-F0-9]{64}$", options: .regularExpression) != nil,
+          let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.atolla.mobile") else { return nil }
+    let dir = root.appendingPathComponent("avatar-packs").appendingPathComponent(packId).appendingPathComponent(String(version))
+    guard let marker = try? String(contentsOf: dir.appendingPathComponent("complete.checksum"), encoding: .utf8),
+          marker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == checksum.lowercased() else { return nil }
+    let scale = displaySize <= 16 ? 16 : displaySize <= 32 ? 32 : 48
+    let key = "custom:\(packId):\(version):\(scale):\(checksum)"
+    if let hit = cache[key] { return hit }
+    guard let raw = UIImage(contentsOfFile: dir.appendingPathComponent("sprite@\(scale).png").path), let cg = raw.cgImage else { return nil }
+    let sharp = UIImage(cgImage: cg, scale: 1, orientation: .up)
+    cache[key] = sharp
+    return sharp
   }
 }

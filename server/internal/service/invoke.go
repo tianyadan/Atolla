@@ -74,8 +74,6 @@ func (s *Service) releaseAgentRun(agentID int64, slot *managedRun) {
 // permConvID/policyAgentID：授权路由（委托时弹窗挂调用方，策略取被调方）。
 // noHook=true 用于任务拆分等轻量调用,避免再次弹授权。
 func (s *Service) runManagedEngine(ctx context.Context, a *store.ManagedAgent, sys, question, history string, onChunk func(string), onActivity agent.ActivityFn, permConvID, policyAgentID, sessionConvID int64, noHook bool, onEvent AskEventSink, atts []ChatAttachment) (out string, ms int, runErr error) {
-	// Ensure local CLI sandbox allowlists track DB before engine starts.
-	_ = s.SyncNetworkAllowlistToHome(ctx)
 	engineName := store.RepairEngineName(a.Engine)
 	emitPhase := phaseFromSink(onEvent, a.ID)
 	var lastPhase agent.AgentPhase
@@ -104,9 +102,23 @@ func (s *Service) runManagedEngine(ctx context.Context, a *store.ManagedAgent, s
 	}
 	dir := s.Cfg.WorkspaceRoot
 	workspaceBound := false
+	if preferred := strings.TrimSpace(a.PreferredWorkDir); preferred != "" {
+		// 常用目录仅确定启动 cwd；不改变 sandbox/权限策略的工作区边界。
+		dir = preferred
+	}
 	if ws := strings.TrimSpace(a.WorkspacePath); ws != "" {
 		dir = ws
 		workspaceBound = true
+	}
+	// 临时受限回合不需要加载数字人的 MCP 配置；避免把无关工具元数据带入快速回应。
+	if agent.MCPRuntimeFromContext(ctx).LeaderTools {
+		// 本轮唯一 MCP 配置由平台签发，禁止叠加数字人的任意工具。
+	} else if !(noHook && agent.RestrictedTools(ctx)) {
+		mcpRuntime, err := s.prepareAgentMCPRuntime(ctx, a, dir)
+		if err != nil {
+			return "", 0, fmt.Errorf("应用数字员工 MCP 策略失败: %w", err)
+		}
+		ctx = agent.WithMCPRuntime(ctx, mcpRuntime)
 	}
 	atts = NormalizeChatAttachments(atts)
 	engineQ := question
@@ -146,13 +158,23 @@ func (s *Service) runManagedEngine(ctx context.Context, a *store.ManagedAgent, s
 		hookConv = metaConv
 	}
 	// noHook：拆分/摘要等轻量调用，禁止污染主会话 engine_session（否则 Claude resume 会卡在「只输出 JSON」）
+	restricted := agent.RestrictedTools(ctx)
 	persistSession := !noHook && metaConv > 0
 	onMeta := func(m agent.RunMeta) {
 		// 规范化为本轮估算（不累计）；窗口缺省时用统一配置
 		m = agent.NormalizeRunMetaContext(engineName, m, a.ContextWindowTokens)
 		m.ContextWindow = a.ContextWindowTokens
 		if persistSession {
-			s.RememberEngineMeta(context.WithoutCancel(ctx), a.ID, metaConv, m)
+			if restricted {
+				// 工具回合与旧版 Leader 对话隔离，同时不污染普通员工的 thread。
+				if agent.MCPRuntimeFromContext(ctx).LeaderTools {
+					_ = s.Store.RememberLeaderToolSession(context.WithoutCancel(ctx), a.ID, metaConv, m.SessionID)
+				} else {
+					_ = s.Store.RememberLeaderEngineSession(context.WithoutCancel(ctx), a.ID, metaConv, m.SessionID)
+				}
+			} else {
+				s.RememberEngineMeta(context.WithoutCancel(ctx), a.ID, metaConv, m)
+			}
 		}
 		turn := m.InputTokens + m.OutputTokens + m.CacheRead + m.CacheWrite
 		emitAsk(onEvent, map[string]any{
@@ -175,7 +197,22 @@ func (s *Service) runManagedEngine(ctx context.Context, a *store.ManagedAgent, s
 	}
 	resume := ""
 	if persistSession {
-		if em, err := s.Store.GetConversationEngineMeta(ctx, metaConv); err == nil {
+		if restricted {
+			var sid string
+			var err error
+			if agent.MCPRuntimeFromContext(ctx).LeaderTools {
+				sid, err = s.Store.GetLeaderToolSession(ctx, a.ID, metaConv)
+			} else {
+				sid, err = s.Store.GetLeaderEngineSession(ctx, a.ID, metaConv)
+			}
+			if err == nil {
+				resume = strings.TrimSpace(sid)
+			}
+			if resume != "" {
+				// 续聊时历史由 CLI thread 提供，避免重复注入平台历史。
+				history = ""
+			}
+		} else if em, err := s.Store.GetConversationEngineMeta(ctx, metaConv); err == nil {
 			resume = strings.TrimSpace(em.SessionID)
 		}
 		// resume 缺失时才拼平台历史，避免第二轮变成「只有当前问题」的新会话。
@@ -183,6 +220,10 @@ func (s *Service) runManagedEngine(ctx context.Context, a *store.ManagedAgent, s
 			turns, _ := s.Store.RecentTurns(ctx, metaConv, 12)
 			history = FormatResumeHistory(turns, question)
 		}
+	}
+	if restricted && noHook && strings.TrimSpace(history) == "" && metaConv > 0 {
+		turns, _ := s.Store.RecentTurns(ctx, metaConv, 12)
+		history = FormatResumeHistory(turns, question)
 	}
 	traceStarted := time.Now()
 	emitAsk(onEvent, map[string]any{
@@ -211,7 +252,7 @@ func (s *Service) runManagedEngine(ctx context.Context, a *store.ManagedAgent, s
 		r := s.claudeRunner(bin)
 		hook := agent.HookSpec{}
 		// HookBin 存在即注入：PreToolUse + Pre/PostCompact（压缩同步不依赖 PermissionEnabled）
-		if !noHook && s.Cfg.HookBin != "" {
+		if !noHook && !restricted && s.Cfg.HookBin != "" {
 			pid := policyAgentID
 			if pid == 0 {
 				pid = a.ID
@@ -224,15 +265,23 @@ func (s *Service) runManagedEngine(ctx context.Context, a *store.ManagedAgent, s
 		}
 		return r.AskStreamWithImagesPhase(ctx, dir, sys, engineQ, history, onChunk, timeout, hook, onActivity, onMeta, onPhase, resume, strings.TrimSpace(a.Model), claudeImages)
 	case "codex":
-		if !noHook && s.Cfg.HookBin != "" && hookConv > 0 {
+		if !noHook && !restricted && s.Cfg.HookBin != "" && hookConv > 0 {
 			agent.EnsureCodexPermissionHook(dir, s.Cfg.HookBin, s.Cfg.BackendURL, hookConv)
 		}
 		// 不写项目 .codex Compact hooks：Pre/PostCompact 会与 ask 竞态清库。
 		// 仅监听 JSONL compaction，并延后到 finishManagedAsk 之后再同步。
+		blockedCommand := false
 		onCmd := func(ev agent.CodexCommandEvent) {
+			if restricted {
+				blockedCommand = true // 禁用项被 CLI 忽略时，不能把该回合当作有效的 Leader 结果。
+				return
+			}
 			if !ev.Done {
 				if onActivity != nil {
-					onActivity(agent.Activity{Tool: "Bash", Summary: "执行命令 · " + truncateRunes(ev.Command, 72)})
+					onActivity(agent.Activity{
+						Tool: "Bash", Summary: "执行命令 · " + truncateRunes(ev.Command, 72),
+						ItemID: ev.ItemID,
+					})
 				}
 				return
 			}
@@ -242,10 +291,10 @@ func (s *Service) runManagedEngine(ctx context.Context, a *store.ManagedAgent, s
 				"decision": "allow", "decided_by": "codex",
 				"risk": "low", "meaning": "Codex 已执行命令（未保证执行前拦截）",
 				"pre_exec_intercept": false,
-				"output":             ev.Output, "exit_code": ev.ExitCode,
+				"output":             ev.Output, "exit_code": ev.ExitCode, "duration_ms": ev.DurationMS,
 			})
 			if hookConv > 0 {
-				s.recordCommand(context.WithoutCancel(ctx), hookConv, "Bash", summary, "allow", "codex", "low", "Codex 已执行命令（未保证执行前拦截）", strings.TrimSpace(ev.Output))
+				s.recordCommand(context.WithoutCancel(ctx), hookConv, "Bash", summary, "allow", "codex", "low", "Codex 已执行命令（未保证执行前拦截）", strings.TrimSpace(ev.Output), ev.DurationMS)
 			}
 		}
 		onCompact := func() {
@@ -256,11 +305,25 @@ func (s *Service) runManagedEngine(ctx context.Context, a *store.ManagedAgent, s
 		hookEnv := agent.ConvRoutingEnv(hookConv, s.Cfg.BackendURL, policyAgentID)
 		// 未限制工作区 → danger-full-access；绑定工作区 → workspace-write
 		codexSandbox := agent.CodexSandboxMode(workspaceBound)
+		if restricted {
+			codexSandbox = "read-only"
+		}
 		model := strings.TrimSpace(a.Model)
 		out, ms, err := agent.CodexAskMetaExPhase(ctx, bin, dir, sys, engineQ, history, onChunk, timeout, onActivity, onMeta, onPhase, resume, onCmd, onCompact, codexSandbox, model, hookEnv...)
+		if blockedCommand {
+			return "", ms, fmt.Errorf("受控 Leader 回合出现了禁止的命令执行")
+		}
 		// thread 在本机已无 rollout：清掉粘着的 session，拼平台历史后无 resume 重试
 		if err != nil && resume != "" && agent.IsCodexResumeGone(err.Error()) {
-			_ = s.Store.ClearConversationEngineMeta(context.WithoutCancel(ctx), metaConv)
+			if restricted {
+				if agent.MCPRuntimeFromContext(ctx).LeaderTools {
+					_ = s.Store.ClearLeaderToolSession(context.WithoutCancel(ctx), metaConv)
+				} else {
+					_ = s.Store.ClearLeaderEngineSession(context.WithoutCancel(ctx), metaConv)
+				}
+			} else {
+				_ = s.Store.ClearConversationEngineMeta(context.WithoutCancel(ctx), metaConv)
+			}
 			if strings.TrimSpace(history) == "" {
 				turns, _ := s.Store.RecentTurns(ctx, metaConv, 12)
 				history = FormatResumeHistory(turns, engineQ)
@@ -274,7 +337,7 @@ func (s *Service) runManagedEngine(ctx context.Context, a *store.ManagedAgent, s
 		return out, ms, err
 	default:
 		// Cursor Agent 等：--resume + JSON 解析 session_id
-		if !noHook && s.Cfg.HookBin != "" && hookConv > 0 {
+		if !noHook && !restricted && s.Cfg.HookBin != "" && hookConv > 0 {
 			agent.EnsureCursorCompactHook(dir, s.Cfg.HookBin, s.Cfg.BackendURL, hookConv)
 		}
 		hookEnv := agent.ConvRoutingEnv(hookConv, s.Cfg.BackendURL, policyAgentID)

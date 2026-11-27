@@ -25,7 +25,7 @@ public class AtollaIslandPlugin: CAPPlugin, CAPBridgedPlugin {
   private let log = OSLog(subsystem: "com.atolla.relay", category: "Island")
   private let activityIdKey = "atolla.island.activityId"
   private let schemaVersionKey = "atolla.island.schemaVersion"
-  private let currentSchemaVersion = 5
+  private let currentSchemaVersion = 6
   /// 前台超过此时长未收到 JS 同步，视为孤儿活动并下岛
   private let maxOrphanAge: TimeInterval = 180
   private var orphanTimer: Timer?
@@ -516,6 +516,9 @@ public class AtollaIslandPlugin: CAPPlugin, CAPBridgedPlugin {
       let deepLink = URL(string: rawLink)?.scheme?.lowercased() == "atolla" ? rawLink : ""
       let work = clamp(obj["workStatus"], limit: 160)
       let summary = clamp(obj["summary"], limit: 160)
+      let avatarPackId = safeAvatarPackId(clamp(obj["avatarPackId"], limit: 128))
+      let avatarPackVersion = max(0, Int(number(obj["avatarPackVersion"])))
+      let avatarPackChecksum = safeAvatarChecksum(clamp(obj["avatarPackChecksum"], limit: 64))
       return AtollaBusyAttributes.IslandItemSlice(
         id: id,
         kind: kind,
@@ -529,6 +532,9 @@ public class AtollaIslandPlugin: CAPPlugin, CAPBridgedPlugin {
         deepLink: deepLink,
         jellyColor: clamp(obj["jellyColor"], limit: 16).isEmpty
           ? "blue" : clamp(obj["jellyColor"], limit: 16),
+        avatarPackId: avatarPackVersion > 0 && !avatarPackChecksum.isEmpty ? avatarPackId : "",
+        avatarPackVersion: !avatarPackId.isEmpty && !avatarPackChecksum.isEmpty ? avatarPackVersion : 0,
+        avatarPackChecksum: !avatarPackId.isEmpty && avatarPackVersion > 0 ? avatarPackChecksum : "",
         progress: max(0, min(100, Int(number(obj["progress"])))),
         planPhase: clamp(obj["planPhase"], limit: 32),
         planStepTitle: clamp(obj["planStepTitle"], limit: 120),
@@ -538,8 +544,16 @@ public class AtollaIslandPlugin: CAPPlugin, CAPBridgedPlugin {
     }
   }
 
+  private static func safeAvatarPackId(_ value: String) -> String {
+    value.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) == nil ? "" : value
+  }
+
+  private static func safeAvatarChecksum(_ value: String) -> String {
+    value.range(of: "^[a-fA-F0-9]{64}$", options: .regularExpression) == nil ? "" : value.lowercased()
+  }
+
   static func needsActivityReplacement(storedSchemaVersion: Int?) -> Bool {
-    storedSchemaVersion != 5
+    storedSchemaVersion != 6
   }
 
   @available(iOS 16.2, *)

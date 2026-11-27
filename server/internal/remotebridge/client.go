@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -20,6 +23,15 @@ type RelayClient struct {
 	InstanceID string
 	Password   string
 	HTTP       *http.Client
+}
+
+// AvatarPackUpload 描述一个已在本机完成校验的不可变头像版本。
+type AvatarPackUpload struct {
+	PackID          string
+	Version         int
+	PackageChecksum string
+	FileChecksums   map[string]string
+	Files           map[string]string
 }
 
 func (c *RelayClient) headers() http.Header {
@@ -114,9 +126,9 @@ type HeartbeatResult struct {
 // Heartbeat sends registry metadata (+ optional host metrics / SMTP ready) to the relay.
 func (c *RelayClient) Heartbeat(ctx context.Context, actions []string, unlockOtpSmtpOk bool) (*HeartbeatResult, error) {
 	body := map[string]any{
-		"registry_version":    RegistryVersion,
-		"actions":             actions,
-		"unlock_otp_smtp_ok":  unlockOtpSmtpOk,
+		"registry_version":   RegistryVersion,
+		"actions":            actions,
+		"unlock_otp_smtp_ok": unlockOtpSmtpOk,
 	}
 	hm := CollectHostMetrics()
 	hostMap := map[string]any{
@@ -195,6 +207,71 @@ func (c *RelayClient) SubmitCommandResult(ctx context.Context, commandID, status
 // PostAgentsSnapshot pushes agent mirror rows.
 func (c *RelayClient) PostAgentsSnapshot(ctx context.Context, agents []map[string]any) error {
 	return c.postJSON(ctx, c.deviceURL("/snapshot/agents"), c.headers(), map[string]any{"agents": agents})
+}
+
+// PutAvatarPackVersion 先上传五个标准产物；中继确认完整校验前不会对站点发布。
+func (c *RelayClient) PutAvatarPackVersion(ctx context.Context, upload AvatarPackUpload) error {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	_ = writer.WriteField("package_checksum", upload.PackageChecksum)
+	checksums, err := json.Marshal(upload.FileChecksums)
+	if err != nil {
+		return err
+	}
+	_ = writer.WriteField("file_checksums", string(checksums))
+	for _, name := range []string{"manifest.json", "preview.png", "sprite@16.png", "sprite@32.png", "sprite@48.png"} {
+		path := upload.Files[name]
+		file, err := os.Open(path)
+		if err != nil {
+			return fmt.Errorf("open avatar pack %s: %w", name, err)
+		}
+		part, err := writer.CreateFormFile("files", filepath.Base(name))
+		if err == nil {
+			_, err = io.Copy(part, file)
+		}
+		_ = file.Close()
+		if err != nil {
+			return err
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	path := fmt.Sprintf("/avatar-packs/%s/%d", url.PathEscape(upload.PackID), upload.Version)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.deviceURL(path), &body)
+	if err != nil {
+		return err
+	}
+	req.Header = c.headers()
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return readAPIError(resp)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+func (c *RelayClient) DeleteAvatarPack(ctx context.Context, packID string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.deviceURL("/avatar-packs/"+url.PathEscape(packID)), nil)
+	if err != nil {
+		return err
+	}
+	req.Header = c.headers()
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return readAPIError(resp)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
 }
 
 // PostTasksSnapshot pushes task mirror rows.

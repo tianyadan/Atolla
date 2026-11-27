@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocale } from './i18n/useLocale.js'
 import { POLL_BUSY_MS, POLL_IDLE_MS, createSingleFlight, subscribePageVisible } from './pollScheduler.js'
+import { sortLiveTasks } from './taskQueueOrder.js'
 
 const API = '/api'
 const SIZE_KEY = 'atolla.tq.drawerSize'
@@ -106,8 +107,8 @@ export default function TaskQueueRail({
     setHoverId(item.id)
     setTip((prev) => {
       // 同一项编辑中：只更新位置，保留 draft
-      if (prev && prev.id === item.id && prev.editing) {
-        return { ...prev, top, left, width, place, status: st }
+      if (prev && prev.id === item.id && (prev.editing || prev.confirmingResume)) {
+        return { ...prev, top, left, width, place, status: st, progress_status: item.progress_status, progress_error: item.progress_error }
       }
       return {
         id: item.id,
@@ -115,6 +116,9 @@ export default function TaskQueueRail({
         text: item.question || '',
         draft: item.question || '',
         editing: false,
+        progress_status: item.progress_status,
+        progress_summary: item.progress_summary,
+        progress_error: item.progress_error,
         top,
         left,
         width,
@@ -275,13 +279,10 @@ export default function TaskQueueRail({
     })
   }
 
-  /** 活跃按 position 倒序（越新越靠前，保留队列相对顺序）；已完成沉底且越新越靠前 */
+  /** 轨道按实际出队顺序展示，避免“指定下一项”后界面仍显示旧位置。 */
   const { liveItems, doneItems, trackItems } = useMemo(() => {
     const activeStatuses = new Set(['running', 'paused', 'queued'])
-    const live = view.items
-      .filter((x) => activeStatuses.has(x.status))
-      .slice()
-      .sort((a, b) => (Number(b.position) - Number(a.position)) || (Number(b.id) - Number(a.id)))
+    const live = sortLiveTasks(view.items.filter((x) => activeStatuses.has(x.status)))
     const done = view.items
       .filter((x) => x.status === 'done' || x.status === 'failed' || x.status === 'cancelled')
       .slice()
@@ -314,6 +315,53 @@ export default function TaskQueueRail({
       if (res.status === 401) onUnauthorized?.()
       setTip(null)
       await load()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function prioritizeTask(taskId) {
+    if (!agentId || busy) return
+    setBusy(true)
+    try {
+      const res = await fetch(`${API}/admin/agents/${agentId}/task-queue/${taskId}/next`, {
+        method: 'POST', headers: authHeaders(),
+      })
+      if (res.status === 401) {
+        onUnauthorized?.()
+        return
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        setTip((prev) => prev ? { ...prev, error: data.error || t('tq.nextFailed') } : null)
+        return
+      }
+      setTip(null)
+      await load()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function confirmResumeFromHistory(taskId) {
+    if (!agentId || busy) return
+    setBusy(true)
+    try {
+      const res = await fetch(`${API}/admin/agents/${agentId}/task-queue/${taskId}/resume-from-history`, {
+        method: 'POST',
+        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirm: true }),
+      })
+      if (res.status === 401) { onUnauthorized?.(); return }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        setTip((prev) => prev ? { ...prev, error: data.error || t('tq.resumeFailed'), confirmingResume: false } : null)
+        await load()
+        return
+      }
+      setTip((prev) => prev ? { ...prev, progress_status: 'manual_ready', confirmingResume: false, error: '' } : null)
+      await load()
+      if (!agentBusy && !view.hold) void onContinueRef.current?.()
     } finally {
       setBusy(false)
     }
@@ -526,7 +574,29 @@ export default function TaskQueueRail({
           ) : (
             <p>{tip.text}</p>
           )}
+          {tip.error ? <p role="alert">{tip.error}</p> : null}
+          {tip.progress_status === 'pending' ? <p>{t('tq.progressPending')}</p> : null}
+          {tip.progress_status === 'ready' && tip.progress_summary ? <p>{tip.progress_summary}</p> : null}
+          {tip.progress_status === 'manual_ready' ? <p>{t('tq.manualReady')}</p> : null}
+          {tip.progress_status === 'failed' ? (
+            <div className="tq-progress-warning" role="group" aria-label={t('tq.progressFailed')}>
+              <p>{t('tq.progressFailed')}{tip.progress_error ? `：${tip.progress_error}` : ''}</p>
+              {tip.confirmingResume ? <p>{t('tq.resumeWarning')}</p> : null}
+              <button type="button" className="ghost" disabled={busy} onClick={() => {
+                if (tip.confirmingResume) void confirmResumeFromHistory(tip.id)
+                else setTip((prev) => prev ? { ...prev, confirmingResume: true } : null)
+              }}>
+                {t(tip.confirmingResume ? 'tq.confirmResume' : 'tq.resumeFromHistory')}
+              </button>
+              {tip.confirmingResume ? <button type="button" className="ghost" onClick={() => setTip((prev) => prev ? { ...prev, confirmingResume: false } : null)}>{t('tq.editCancel')}</button> : null}
+            </div>
+          ) : null}
           <div className="tq-tooltip-actions">
+            {isEditableStatus(tip.status) && !tip.editing ? (
+              <button type="button" className="ghost" disabled={busy} onClick={() => void prioritizeTask(tip.id)}>
+                {t('tq.next')}
+              </button>
+            ) : null}
             {isEditableStatus(tip.status) ? (
               tip.editing ? (
                 <>

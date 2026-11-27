@@ -53,6 +53,9 @@ export function coalesceChatLog(local = [], fromDb = []) {
   let bestLocalAsst = null
   for (const m of local) {
     if (m?.id != null || m.role !== 'assistant') continue
+    // Leader 的占位气泡由 request_id 对应的持久阶段替换，不能在刷新后再附加一个“…” 。
+    if (m.leaderRequestId && fromDb.some((db) => db.leaderRequestId === m.leaderRequestId
+      && ['quick', 'failed'].includes(db.leaderStage))) continue
     const text = (m.content || '').trim()
     if (!text) continue
     if (!bestLocalAsst || text.length >= (bestLocalAsst.content || '').trim().length) {

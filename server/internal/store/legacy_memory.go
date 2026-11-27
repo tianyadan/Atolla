@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+var ErrLegacyMemoryNotDeletable = errors.New("legacy memory is claimed or mounted")
 
 // Legacy memory section keys (dismiss checklist).
 const (
@@ -225,6 +228,27 @@ SELECT `+legacyMemorySelect+` FROM legacy_memories
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// DeleteUnclaimedLegacyMemory 仅物理删除尚未认领且未挂载的离职记忆。
+func (s *Store) DeleteUnclaimedLegacyMemory(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `
+DELETE FROM legacy_memories
+ WHERE id=?
+   AND status<>'claimed'
+   AND claimed_by_agent_id IS NULL
+   AND NOT EXISTS (
+	 SELECT 1 FROM agent_legacy_memory_mounts
+	  WHERE legacy_memory_id=legacy_memories.id
+   )`, id)
+	if err != nil {
+		return err
+	}
+	rows, _ := res.RowsAffected()
+	if rows == 0 {
+		return ErrLegacyMemoryNotDeletable
+	}
+	return nil
 }
 
 // MarkLegacyMemoryClaimed marks book claimed by agent.

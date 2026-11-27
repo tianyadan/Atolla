@@ -44,7 +44,7 @@ func (s *stubRuntime) UpdateAgentTaskQueue(context.Context, int64, int64, string
 	return nil
 }
 func (s *stubRuntime) ClearAgentTaskQueueDone(context.Context, int64) error { return nil }
-func (s *stubRuntime) AskSiriReceptionist(_ context.Context, question string) (any, error) {
+func (s *stubRuntime) AskSiriAgent(_ context.Context, question string) (any, error) {
 	s.q = question
 	return map[string]any{"answer": "reply", "conversation_id": int64(9), "reply_ms": 12}, nil
 }
@@ -110,8 +110,18 @@ func (s *stubRuntime) SaveNotifyPrefs(context.Context, store.NotifyPrefs) error 
 func (s *stubRuntime) GetNotifyPrefs(context.Context) (store.NotifyPrefs, error) {
 	return store.NotifyPrefs{}, nil
 }
-func (s *stubRuntime) SendNotifyBarkOTP(context.Context) (int, error)     { return 600, nil }
-func (s *stubRuntime) ConfirmNotifyBarkOTP(context.Context, string) error { return nil }
+func (s *stubRuntime) SendNotifyBarkOTP(context.Context) (int, error)               { return 600, nil }
+func (s *stubRuntime) ConfirmNotifyBarkOTP(context.Context, string) error           { return nil }
+func (s *stubRuntime) ListCLIHooks(context.Context) ([]store.CLIHookAdapter, error) { return nil, nil }
+func (s *stubRuntime) DetectCLIHooks(context.Context) ([]store.CLIHookAdapter, error) {
+	return nil, nil
+}
+func (s *stubRuntime) SetCLIHookEnabled(context.Context, string, bool) (*store.CLIHookAdapter, error) {
+	return &store.CLIHookAdapter{}, nil
+}
+func (s *stubRuntime) RepairCLIHook(context.Context, string) (*store.CLIHookAdapter, error) {
+	return &store.CLIHookAdapter{}, nil
+}
 
 func (s *stubRuntime) GetActiveTaskPlan(context.Context, int64) (any, error) { return nil, nil }
 func (s *stubRuntime) ConfirmTaskPlan(context.Context, int64, string, any) (any, error) {
@@ -147,9 +157,9 @@ func TestHandleAgentAskRequiresRuntime(t *testing.T) {
 	}
 }
 
-func TestHandleReceptionistAsk(t *testing.T) {
+func TestHandleSiriAgentAsk(t *testing.T) {
 	rt := &stubRuntime{}
-	body, err := handleReceptionistAsk(&ExecContext{
+	body, err := handleSiriAgentAsk(&ExecContext{
 		Context: context.Background(),
 		Payload: map[string]interface{}{"question": "  今天有什么安排？  "},
 		Runtime: rt,
@@ -163,8 +173,8 @@ func TestHandleReceptionistAsk(t *testing.T) {
 	}
 }
 
-func TestHandleReceptionistAskRequiresQuestion(t *testing.T) {
-	_, err := handleReceptionistAsk(&ExecContext{
+func TestHandleSiriAgentAskRequiresQuestion(t *testing.T) {
+	_, err := handleSiriAgentAsk(&ExecContext{
 		Context: context.Background(),
 		Payload: map[string]interface{}{"question": "  "},
 		Runtime: &stubRuntime{},

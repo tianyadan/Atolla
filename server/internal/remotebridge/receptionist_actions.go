@@ -5,8 +5,8 @@ import (
 	"strings"
 )
 
-// handleReceptionistAsk delegates Siri questions to the existing Receptionist service.
-func handleReceptionistAsk(ec *ExecContext) (any, error) {
+// handleSiriAgentAsk 保留 receptionist.ask 协议名，内部已与旧前台访客功能解耦。
+func handleSiriAgentAsk(ec *ExecContext) (any, error) {
 	if ec.Runtime == nil {
 		return nil, fmt.Errorf("agent runtime not configured")
 	}
@@ -15,5 +15,5 @@ func handleReceptionistAsk(ec *ExecContext) (any, error) {
 	if question == "" {
 		return nil, fmt.Errorf("question required")
 	}
-	return ec.Runtime.AskSiriReceptionist(ec.Context, question)
+	return ec.Runtime.AskSiriAgent(ec.Context, question)
 }

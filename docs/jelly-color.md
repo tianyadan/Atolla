@@ -74,7 +74,7 @@ color = ["orange","yellow","blue","green","purple","red","cyan","teal","pink","l
 
 ### 列表 / 详情
 
-`GET /api/admin/agents` 列表项、创建/更新/设前台/归组等返回的员工对象，以及公开前台 `GET /api/public/receptionist`、手机端 agents 镜像 payload，均带 `jelly_color`。
+`GET /api/admin/agents` 列表项、创建/更新/归组等返回的员工对象，以及手机端 agents 镜像 payload，均带 `jelly_color`。
 
 ## 数据库
 

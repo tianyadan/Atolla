@@ -7,7 +7,7 @@ import { SettingsIconInfo, SettingsIconLayers } from '../../components/settings/
 import { useLocale } from '../../i18n/useLocale'
 
 /** Keep aligned with package.json version */
-const APP_UI_VERSION = '0.0.26'
+const APP_UI_VERSION = '0.2.8'
 
 /** Secondary: About Atolla */
 export function SettingsAboutPage() {

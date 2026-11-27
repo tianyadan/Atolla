@@ -183,8 +183,12 @@ func (s *Service) AskManagedWithTask(ctx context.Context, agentID int64, questio
 
 // AskUserFacingOpts 任务队列挂钩。
 type AskUserFacingOpts struct {
-	TaskID       int64
-	ResumePrefix bool
+	TaskID            int64
+	ResumePrefix      bool
+	ExistingMessageID int64  // Leader 两阶段调度沿用原始用户消息。
+	LeaderRequestID   string // 后台回执与原始请求关联，供刷新后恢复气泡顺序。
+	// Actor 只由已认证的管理台 handler 赋值；Leader 写操作不得从模型内容取得身份。
+	Actor string
 	// Locale 界面语言（zh-CN / en），用于约束思考与回复语言。
 	Locale string
 }
@@ -220,6 +224,7 @@ func (s *Service) askManagedUserFacing(ctx context.Context, agentID int64, quest
 	var taskID int64
 	silentNotify := false
 	askQ := strings.TrimSpace(question)
+	resumeSystemContext := ""
 	if opts.TaskID > 0 {
 		// 仅队列节点（打断紧急 / 出队 / 继续）带 task_id；普通直发不入队
 		taskID = opts.TaskID
@@ -231,9 +236,7 @@ func (s *Service) askManagedUserFacing(ctx context.Context, agentID int64, quest
 		if askQ == "" {
 			askQ = it.Question
 		}
-		if opts.ResumePrefix || it.ResumeHint {
-			askQ = BuildTaskQueueAskQuestion(it, true)
-		}
+		askQ, resumeSystemContext = s.prepareTaskQueueAsk(ctx, it, opts.ResumePrefix || it.ResumeHint)
 	} else {
 		// 空闲再发：解除 Stop 的 hold，本轮结束后仍可自动出队
 		_ = s.Store.SetAgentTaskQueueHold(ctx, agentID, false)
@@ -251,10 +254,15 @@ func (s *Service) askManagedUserFacing(ctx context.Context, agentID int64, quest
 	defer s.ReleaseOccupancy(context.WithoutCancel(ctx), agentID)
 
 	msg, askErr := s.askManagedCore(ctx, a, 0, askQ, askCoreOpts{
-		bindMainConv: true,
-		attachments:  NormalizeChatAttachments(atts),
-		agentAudit:   &agentAskAudit{Source: source},
-		locale:       opts.Locale,
+		bindMainConv:        true,
+		leaderUserMsgID:     opts.ExistingMessageID,
+		leaderRequestID:     opts.LeaderRequestID,
+		attachments:         NormalizeChatAttachments(atts),
+		agentAudit:          &agentAskAudit{Source: source},
+		locale:              opts.Locale,
+		actor:               opts.Actor,
+		taskID:              taskID,
+		resumeSystemContext: resumeSystemContext,
 	}, onEvent)
 	ok := askErr == nil
 	errText := ""
@@ -282,7 +290,14 @@ func (s *Service) askManagedUserFacing(ctx context.Context, agentID int64, quest
 		}
 	}
 	if askErr == nil && msg != nil && !silentNotify {
-		s.notifyTaskDone(agentID, question, fmt.Sprintf("%d-%d", agentID, msg.ID))
+		brief := question
+		if !s.scheduleLeaderTaskDone(agentID, fmt.Sprintf("%d-%d", agentID, msg.ID), askQ, msg.Content) {
+			if taskID > 0 && strings.TrimSpace(msg.Content) != "" {
+				// 队列任务完成通知报告真实交付输出，而不是把原始任务要求重复一遍。
+				brief = strings.Join(strings.Fields(msg.Content), " ")
+			}
+			s.notifyTaskDone(agentID, truncateRunes(brief, 100), fmt.Sprintf("%d-%d", agentID, msg.ID))
+		}
 	}
 	// Push mirror after PC/SSE ask so mobile chat catches up without waiting for next poll.
 	if s.RemoteBridge != nil {
@@ -310,15 +325,24 @@ func (s *Service) AskManagedIsolated(ctx context.Context, agentID, convID int64,
 }
 
 type askCoreOpts struct {
-	bindMainConv bool
-	silent       bool
-	holdStatus   bool
-	skipTaskPlan bool
-	attachments  []ChatAttachment
+	bindMainConv        bool
+	leaderUserMsgID     int64 // 两阶段请求已原子落库的用户消息，不得重复插入。
+	leaderRequestID     string
+	leaderStage         string
+	taskID              int64
+	resumeSystemContext string
+	silent              bool
+	holdStatus          bool
+	skipTaskPlan        bool
+	attachments         []ChatAttachment
 	// agentAudit 非空时：数字员工主会话 Ask 写入审计看板（后台/手机）。
 	agentAudit *agentAskAudit
 	// locale 界面语言（zh-CN / en）：约束思考与回复语言，空则不加指令。
-	locale string
+	locale                   string
+	actor                    string
+	leaderActionID           string
+	leaderTaskAgentID        int64
+	leaderTaskConversationID int64
 }
 
 // agentAskAudit 数字员工一轮 Ask 的审计上下文。
@@ -396,11 +420,16 @@ func (s *Service) askManagedCore(ctx context.Context, a *store.ManagedAgent, fix
 		return nil, fmt.Errorf("empty question")
 	}
 	userQuestion := question
+	leaderID, err := s.Store.GetLeaderAgentID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	leaderMode := !opts.silent && agentID == leaderID
 	// v0.2.18：不再注入平台历史/Memory；上下文靠引擎 resume + 本轮问题。
 	engineQuestion := question
 
 	runCtx, cancel := context.WithCancel(ctx)
-	slot := &managedRun{cancel: cancel}
+	slot := &managedRun{cancel: cancel, done: make(chan struct{}), taskID: opts.taskID}
 	s.runMu.Lock()
 	if old, ok := s.runs[agentID]; ok {
 		old.cancel()
@@ -413,6 +442,7 @@ func (s *Service) askManagedCore(ctx context.Context, a *store.ManagedAgent, fix
 			delete(s.runs, agentID)
 		}
 		s.runMu.Unlock()
+		close(slot.done)
 		cancel()
 	}()
 
@@ -433,6 +463,10 @@ func (s *Service) askManagedCore(ctx context.Context, a *store.ManagedAgent, fix
 	liveBuf := s.beginLiveAssistant(convID, agentID)
 	defer s.abandonLiveAssistant(convID)
 	onChunk := func(chunk string) {
+		// Leader 提案可能是 JSON；服务端复核前不向客户端闪现原始正文。
+		if leaderMode {
+			return
+		}
 		// 思考过程单独推给前端折叠区：不进入本轮正文、不落库、也不进移动端实时缓冲
 		if thinkingPhase.Load() {
 			emitAsk(onEvent, map[string]any{"type": "reasoning", "content": chunk})
@@ -456,7 +490,7 @@ func (s *Service) askManagedCore(ctx context.Context, a *store.ManagedAgent, fix
 		refs = append(refs, AgentRef{ID: x.ID, Name: x.Name})
 	}
 	mentions, taskBody := ParseMentions(userQuestion, refs)
-	if opts.silent {
+	if opts.silent || leaderMode {
 		mentions = nil
 		taskBody = userQuestion
 	}
@@ -470,7 +504,7 @@ func (s *Service) askManagedCore(ctx context.Context, a *store.ManagedAgent, fix
 	mentions = filtered
 
 	// Task Plan 与 @同事互斥：开了规划时禁止委托。
-	if shouldEmitTaskPlanAsk(a, opts.skipTaskPlan) && len(mentions) > 0 {
+	if shouldEmitTaskPlanAsk(a, opts.skipTaskPlan || leaderMode) && len(mentions) > 0 {
 		err := fmt.Errorf("任务规划模式下不能同时 @同事，请先关闭任务规划或去掉 @")
 		if !opts.holdStatus {
 			_ = s.setManagedAgentStatus(context.WithoutCancel(runCtx), agentID, "idle", "", 0, statusConvID(opts.bindMainConv, convID))
@@ -483,7 +517,18 @@ func (s *Service) askManagedCore(ctx context.Context, a *store.ManagedAgent, fix
 		calleeRefs = append(calleeRefs, AgentRef{ID: m.ID, Name: m.Name})
 	}
 
-	if !opts.silent {
+	var leaderUserMsgID int64
+	if opts.leaderUserMsgID > 0 {
+		leaderUserMsgID = opts.leaderUserMsgID
+		if opts.agentAudit != nil {
+			opts.agentAudit.started = time.Now()
+			if logID, err := s.Store.BeginAgentAskLog(runCtx, agentID, convID, leaderUserMsgID, opts.agentAudit.Source, a.Engine, opts.taskID); err == nil {
+				opts.agentAudit.logID = logID
+			} else {
+				log.Printf("agent ask: begin audit failed: %v", err)
+			}
+		}
+	} else if !opts.silent {
 		// 先落库用户消息，再规划/执行，避免规划耗时或中途压缩清库导致对话框「发出去看不见」
 		userMsg := &store.Message{
 			ConversationID: convID, Role: "user", Content: userQuestion, Status: "ok",
@@ -495,9 +540,10 @@ func (s *Service) askManagedCore(ctx context.Context, a *store.ManagedAgent, fix
 			_ = s.setManagedAgentStatus(context.WithoutCancel(runCtx), agentID, "error", uerr.Error(), 0, convID)
 			return nil, uerr
 		}
+		leaderUserMsgID = userMsgID
 		if opts.agentAudit != nil {
 			opts.agentAudit.started = time.Now()
-			logID, aerr := s.Store.BeginAgentAskLog(runCtx, agentID, convID, userMsgID, opts.agentAudit.Source, a.Engine)
+			logID, aerr := s.Store.BeginAgentAskLog(runCtx, agentID, convID, userMsgID, opts.agentAudit.Source, a.Engine, opts.taskID)
 			if aerr != nil {
 				log.Printf("agent ask: begin audit failed: %v", aerr)
 			} else {
@@ -508,7 +554,7 @@ func (s *Service) askManagedCore(ctx context.Context, a *store.ManagedAgent, fix
 
 	var steps []string
 	var tp *TaskProgress
-	if shouldEmitTaskPlanAsk(a, opts.skipTaskPlan) {
+	if shouldEmitTaskPlanAsk(a, opts.skipTaskPlan || leaderMode) {
 		if phase, ok := s.HasBlockingTaskPlan(runCtx, agentID); ok {
 			return nil, fmt.Errorf("已有未完成的任务计划（%s），请先确认、拒绝或终止", phase)
 		}
@@ -529,7 +575,34 @@ func (s *Service) askManagedCore(ctx context.Context, a *store.ManagedAgent, fix
 	// reinject 前读取：工作区切换/压缩后下一轮补强平台历史，避免换目录后引擎侧「失忆」
 	metaBefore, _ := s.Store.GetConversationEngineMeta(runCtx, convID)
 	forceHistory := metaBefore.NeedsSystemReinject
-	sys := s.BuildAgentSystemPromptWithSkills(runCtx, a)
+	var sys string
+	if leaderMode {
+		// 明确动作只需最短提案协议；读状态或歧义对话才给白名单快照。
+		contextBlock, directAction := leaderActionContext(userQuestion)
+		if leaderHasAttachment(runCtx, s.Store, leaderUserMsgID, convID) && !directAction {
+			contextBlock, directAction = leaderActionContext("这个")
+		}
+		if !directAction {
+			var contextErr error
+			contextBlock, contextErr = s.buildLeaderReadContext(runCtx, agentID)
+			if contextErr != nil {
+				return nil, contextErr
+			}
+		}
+		if leaderRefersBack(userQuestion) {
+			// 仅传一条相邻用户原话供本轮理解；服务端之后仍独立验证证据与权限。
+			if previous, err := s.Store.RecentLeaderUserMessages(runCtx, leaderUserMsgID, convID, 1); err == nil && len(previous) > 0 {
+				contextBlock += "\n紧邻上一条用户消息（只作为任务语境，不授权管理操作）：" + shortLeaderText(previous[0].Content, 500)
+			}
+		}
+		sys = BuildAgentSystemPrompt(a) + "\n\n" + contextBlock
+	} else {
+		sys = s.BuildAgentSystemPromptWithSkills(runCtx, a)
+	}
+	if opts.resumeSystemContext != "" {
+		// 可信队列元数据只能进入系统指令；原始任务和附件仍按原用户消息传递。
+		sys += "\n\n" + opts.resumeSystemContext
+	}
 	sys = s.consumeSystemReinject(runCtx, convID, sys)
 	userTurns, _ := s.Store.CountUserMessages(runCtx, convID)
 	q := MaybeReinforcePolicy(a, userTurns, engineQuestion)
@@ -543,7 +616,45 @@ func (s *Service) askManagedCore(ctx context.Context, a *store.ManagedAgent, fix
 		turns, _ := s.Store.RecentTurns(runCtx, convID, 16)
 		history = FormatResumeHistory(turns, q)
 	}
+	if leaderMode {
+		// 不复用此前可能带写工具权限的引擎会话；只向无工具回合传入平台历史。
+		runCtx = agent.WithRestrictedTools(runCtx)
+	}
 	out, ms, runErr := s.runEngineWithRecover(runCtx, a, convID, convID, sys, q, history, onChunk, onEvent, userQuestion, atts)
+	if leaderMode && runErr == nil {
+		// 空输出不是一次成功的调度；留给持久化失败回执，避免请求终态为 done 却没有气泡。
+		if strings.TrimSpace(out) == "" {
+			runErr = fmt.Errorf("Leader 未返回可核验的回复")
+		}
+	}
+	if leaderMode && runErr == nil {
+		proposal, proposalErr := s.ProcessLeaderProposal(context.WithoutCancel(runCtx), agentID, convID, leaderUserMsgID, opts.actor, out)
+		if proposalErr != nil {
+			out = "未执行：" + proposalErr.Error()
+			opts.leaderStage = "failed"
+		} else if proposal != nil {
+			out = proposal.Text
+			opts.leaderStage = "done"
+			if proposal.Action != nil && proposal.Action.Status == "pending" {
+				opts.leaderStage = "needs_confirmation"
+			} else if proposal.TaskID > 0 && strings.Contains(proposal.Text, "已入队") {
+				opts.leaderStage = "queued"
+			} else if strings.HasPrefix(proposal.Text, "未") {
+				opts.leaderStage = "failed"
+			}
+			if proposal.TaskID > 0 && proposal.ConversationID > 0 {
+				opts.leaderTaskAgentID = proposal.AgentID
+				opts.leaderTaskConversationID = proposal.ConversationID
+			}
+			if proposal.Action != nil {
+				opts.leaderActionID = proposal.Action.ID
+			}
+		} else {
+			out, opts.leaderStage = leaderNoProposalReply(userQuestion, leaderHasAttachment(runCtx, s.Store, leaderUserMsgID, convID), out)
+		}
+		// 非动作回复同样由服务端一次推送，保证 UI 不显示未经复核的 JSON。
+		emitAsk(onEvent, map[string]any{"type": "chunk", "content": out})
+	}
 	msg, err := s.finishManagedAsk(runCtx, a, convID, opts.bindMainConv, out, ms, runErr, tp, opts, onEvent)
 	s.flushCompactAfterAsk(runCtx, convID, onEvent)
 	s.finalizeAgentAskAudit(runCtx, opts.agentAudit, msg, runErr)
@@ -693,6 +804,9 @@ func (s *Service) askManagedWithInvokes(
 		caller = fresh
 	}
 	sys := s.BuildAgentSystemPromptWithSkills(ctx, caller) + "\n你是协作编排方：根据各同事的隔离结果分别汇总，并标明归属。"
+	if opts.resumeSystemContext != "" {
+		sys += "\n\n" + opts.resumeSystemContext
+	}
 	sys = s.consumeSystemReinject(ctx, convID, sys)
 	sumQ := buildSummaryQuestion(taskBody, results)
 	userTurns, _ := s.Store.CountUserMessages(ctx, convID)
@@ -725,12 +839,19 @@ func (s *Service) finishManagedAsk(ctx context.Context, a *store.ManagedAgent, c
 		agentID = a.ID
 		engine = a.Engine
 		workspace = a.WorkspacePath
+		if workspace == "" {
+			workspace = a.PreferredWorkDir
+		}
 	}
 	// 回合结束：清掉手机灵动岛即时态，避免残留「正在…」
 	if agentID > 0 {
 		remotebridge.ClearAgentLive(agentID)
 	}
 	out, runErr = applyCancelledAskOutput(ctx.Err(), out, runErr)
+	if opts.leaderRequestID != "" && runErr == nil && strings.TrimSpace(out) == "" {
+		// 模型空响应不得使后台请求静默完成；这里是所有 Leader 执行路径的最后防线。
+		runErr = fmt.Errorf("Leader 未返回可核验的回复")
+	}
 	if ctx.Err() != nil && ms == 0 {
 		ms = 1
 	}
@@ -767,6 +888,30 @@ func (s *Service) finishManagedAsk(ctx context.Context, a *store.ManagedAgent, c
 		localAtts = s.AttachLocalImagesFromText(context.WithoutCancel(ctx), engine, workspace, out)
 	}
 	metaJSON := AttachmentsMetaJSON(localAtts)
+	if opts.leaderActionID != "" || opts.leaderTaskConversationID > 0 || opts.leaderRequestID != "" {
+		meta := map[string]any{"leader_action_id": opts.leaderActionID}
+		if metaJSON != "" {
+			_ = json.Unmarshal([]byte(metaJSON), &meta)
+		}
+		meta["leader_action_id"] = opts.leaderActionID
+		if opts.leaderRequestID != "" {
+			meta["leader_request_id"] = opts.leaderRequestID
+			stage := opts.leaderStage
+			if runErr != nil {
+				stage = "failed"
+			}
+			if stage == "" {
+				stage = "done"
+			}
+			meta["leader_stage"] = stage
+		}
+		if opts.leaderTaskConversationID > 0 {
+			meta["leader_task_agent_id"] = opts.leaderTaskAgentID
+			meta["leader_task_conversation_id"] = opts.leaderTaskConversationID
+		}
+		encoded, _ := json.Marshal(meta)
+		metaJSON = string(encoded)
+	}
 
 	msg := &store.Message{
 		ConversationID: convID, Role: "assistant", Content: out, Status: status, ReplyMs: ms, MetaJSON: metaJSON,
@@ -775,11 +920,33 @@ func (s *Service) finishManagedAsk(ctx context.Context, a *store.ManagedAgent, c
 		row := &store.Message{
 			ConversationID: convID, Role: "assistant", Content: persist, Status: status, ReplyMs: ms, MetaJSON: metaJSON,
 		}
-		if id, err := s.Store.InsertMessage(context.WithoutCancel(ctx), row); err != nil {
+		var id int64
+		var err error
+		if opts.leaderRequestID != "" {
+			stage := opts.leaderStage
+			if runErr != nil {
+				stage = "failed"
+			}
+			if stage == "" {
+				stage = "done"
+			}
+			id, err = s.Store.InsertLeaderFinalMessage(context.WithoutCancel(ctx), opts.leaderRequestID, stage, row)
+		} else {
+			id, err = s.Store.InsertMessage(context.WithoutCancel(ctx), row)
+		}
+		if err != nil {
 			log.Printf("finishManagedAsk: insert assistant failed: %v", err)
+			if opts.leaderRequestID != "" {
+				return nil, err // Leader 请求不可在回执未落库时标记完成。
+			}
 		} else {
 			msg.ID = id
 			msg.Content = persist
+			if opts.leaderRequestID != "" {
+				if stageErr := s.Store.FlushLeaderTaskStages(context.WithoutCancel(ctx), opts.leaderRequestID); stageErr != nil {
+					log.Printf("leader task stage flush request=%s: %v", opts.leaderRequestID, stageErr)
+				}
+			}
 		}
 	}
 	if len(localAtts) > 0 && msg.ID > 0 {
@@ -801,10 +968,21 @@ func (s *Service) recordAgentAskToolEvent(audit *agentAskAudit, agentID int64, e
 		return
 	}
 	typ, _ := ev["type"].(string)
+	if typ == "file_change" {
+		paths, _ := ev["paths"].([]string)
+		if err := s.Store.RecordLeaderFileChanges(context.Background(), audit.logID, paths); err != nil {
+			log.Printf("leader file change audit failed: %v", err)
+		}
+		return
+	}
 	var tool string
 	result := store.AgentAskToolOK
 	switch typ {
 	case "activity":
+		// 带生命周期的 CLI 活动只在完成时落库，避免 started/completed 被记成两条。
+		if done, hasLifecycle := ev["done"].(bool); hasLifecycle && !done {
+			return
+		}
 		tool, _ = ev["tool"].(string)
 		if tool == "" {
 			tool, _ = ev["tool_name"].(string)
@@ -824,7 +1002,8 @@ func (s *Service) recordAgentAskToolEvent(audit *agentAskAudit, agentID int64, e
 	if tool == "" {
 		return
 	}
-	if err := s.Store.InsertAgentAskToolCall(context.Background(), audit.logID, agentID, tool, result, 0); err != nil {
+	durationMS := int(toInt64Any(ev["duration_ms"]))
+	if err := s.Store.InsertAgentAskToolCall(context.Background(), audit.logID, agentID, tool, result, durationMS); err != nil {
 		log.Printf("agent ask: tool audit failed: %v", err)
 	}
 }
@@ -995,8 +1174,21 @@ func (s *Service) ResetStuckManagedAgentsOnBoot(ctx context.Context) {
 		return
 	}
 	n := 0
+	// Leader 自建数字人处于持久初始化门禁；重启后交给调度扫描恢复，不能直接改为空闲。
+	leaders, err := s.Store.ListLeaderAutoInitializations(ctx)
+	if err != nil {
+		log.Printf("boot reset agents: leader initialization lookup failed: %v", err)
+		return
+	}
+	protected := make(map[int64]bool, len(leaders))
+	for _, a := range leaders {
+		protected[a.AgentID] = true
+	}
 	for _, a := range agents {
 		st := strings.ToLower(strings.TrimSpace(a.Status))
+		if st == "initializing" && protected[a.ID] {
+			continue
+		}
 		switch st {
 		case "running", "busy", "waiting", "compressing", "initializing", "插话中":
 			_ = s.setManagedAgentStatus(ctx, a.ID, "idle", "reset on boot", 0, a.ConversationID)

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import SettingsFold from './SettingsFold.jsx'
+import SettingsSelect from './SettingsSelect.jsx'
 import { useLocale } from './i18n/useLocale.js'
 
 const API = '/api'
@@ -331,19 +332,20 @@ export default function GitHubIdeaSettings({ authHeaders, onUnauthorized, active
                 </div>
                 {item.retryable ? (
                   <div className="github-idea-dispatch-reassign">
-                    <select
+                    <SettingsSelect
+                      className="settings-select-compact"
                       value={reassignChoices[item.id] || ''}
                       disabled={reassigningID === item.id}
-                      aria-label={t('settings.githubIdea.reassignAgent')}
-                      onChange={(event) => setReassignChoices((prev) => ({ ...prev, [item.id]: event.target.value }))}
-                    >
-                      <option value="">{t('settings.githubIdea.reassignAgent')}</option>
-                      {dispatchAgents.map((agent) => (
-                        <option key={agent.id} value={agent.id}>
-                          {agent.name} · {agent.job_role || t('settings.githubIdea.roleMissing')}
-                        </option>
-                      ))}
-                    </select>
+                      ariaLabel={t('settings.githubIdea.reassignAgent')}
+                      onChange={(value) => setReassignChoices((prev) => ({ ...prev, [item.id]: value }))}
+                      options={[
+                        { value: '', label: t('settings.githubIdea.reassignAgent') },
+                        ...dispatchAgents.map((agent) => ({
+                          value: String(agent.id),
+                          label: `${agent.name} · ${agent.job_role || t('settings.githubIdea.roleMissing')}`,
+                        })),
+                      ]}
+                    />
                     <button
                       type="button"
                       disabled={!reassignChoices[item.id] || reassigningID === item.id}

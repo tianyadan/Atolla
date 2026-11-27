@@ -130,6 +130,41 @@ func (h *Handler) AdminAgentTaskQueueContinue(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true, "task": item, "resume_prefix": item.ResumeHint})
 }
 
+// AdminAgentTaskQueueNext 将指定任务调整为下一项，不打断当前执行。
+func (h *Handler) AdminAgentTaskQueueNext(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	taskID, _ := strconv.ParseInt(c.Param("taskId"), 10, 64)
+	if id <= 0 || taskID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid agent or task id"})
+		return
+	}
+	if err := h.svc.PrioritizeAgentTaskNext(c.Request.Context(), id, taskID); err != nil {
+		taskQueueHTTPError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// AdminAgentTaskQueueResumeFromHistory 显式人工确认进度采集失败后的待续任务；不伪造进度摘要。
+func (h *Handler) AdminAgentTaskQueueResumeFromHistory(c *gin.Context) {
+	var body struct { Confirm bool `json:"confirm"` }
+	if err := c.ShouldBindJSON(&body); err != nil || !body.Confirm {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请确认基于原对话核对后续做"})
+		return
+	}
+	id, idErr := strconv.ParseInt(c.Param("id"), 10, 64)
+	taskID, taskErr := strconv.ParseInt(c.Param("taskId"), 10, 64)
+	if idErr != nil || taskErr != nil || id <= 0 || taskID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid agent or task id"})
+		return
+	}
+	if err := h.svc.ConfirmLeaderTaskResumeFromHistory(c.Request.Context(), id, taskID); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "progress_status": "manual_ready"})
+}
+
 // AdminAgentTaskQueueCancel 取消 queued/paused。
 func (h *Handler) AdminAgentTaskQueueCancel(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)

@@ -16,7 +16,6 @@ import {
 import { confirmSendUnlockOtp } from '../utils/biometricConfirm'
 import {
   IconApple,
-  IconBell,
   IconLaptop,
   IconMore,
   IconMoon,
@@ -27,6 +26,7 @@ import {
   IconSun,
   IconWindows,
 } from '../components/InstanceIcons'
+import { SettingsIcon } from '../components/SettingsIcon'
 import { Modal } from '../components/Modal'
 import { tapHaptic } from '../haptics'
 import { getStoredTheme, toggleTheme, type ThemeMode } from '../utils/theme'
@@ -384,7 +384,7 @@ export function InstancesPage() {
               navigate('/settings')
             }}
           >
-            <IconBell size={20} />
+            <SettingsIcon size={20} />
           </button>
           <button
             type="button"
@@ -585,43 +585,56 @@ export function InstancesPage() {
       <Modal
         open={!!detailTarget}
         title="实例详情"
+        className="inst-detail-modal"
         onClose={() => setDetailTarget(null)}
         footer={
-          <button type="button" className="btn primary" onClick={() => setDetailTarget(null)}>
+          <button type="button" className="btn inst-detail-done" onClick={() => setDetailTarget(null)}>
             关闭
           </button>
         }
       >
         {detailTarget ? (
           <div className="inst-detail">
-            <p>
-              <strong>名称</strong> {detailTarget.display_name}
-            </p>
-            <p>
-              <strong>ID</strong> {detailTarget.instance_id}
-            </p>
-            <p>
-              <strong>状态</strong>{' '}
-              {isInstanceOnline(detailTarget.last_heartbeat_at, now) ? '在线' : '离线'} ·{' '}
-              {detailTarget.status}
-            </p>
-            <p>
-              <strong>系统</strong> {detailTarget.host?.os || '—'}
-            </p>
-            <p>
-              <strong>IP</strong> {detailTarget.host?.ip || '—'}
-            </p>
-            <p>
-              <strong>运行时长</strong> {formatUptime(detailTarget.host?.uptime_sec)}
-            </p>
-            <p>
-              <strong>CPU / 内存 / 磁盘</strong>{' '}
-              {formatPct(detailTarget.host?.cpu_pct)}% / {formatPct(detailTarget.host?.mem_pct)}% /{' '}
-              {formatPct(detailTarget.host?.disk_pct)}%
-            </p>
-            <p>
-              <strong>温度</strong> {formatTempC(detailTarget.host?.temp_c)}
-            </p>
+            <div className="inst-detail-hero">
+              <span className="inst-detail-device-icon">{renderOsIcon(detailTarget.host?.os)}</span>
+              <div className="inst-detail-hero-copy">
+                <strong className="inst-detail-name">{detailTarget.display_name}</strong>
+                <span className="inst-detail-os">{detailTarget.host?.os || '未知系统'}</span>
+              </div>
+              <span className={`inst-detail-status${isInstanceOnline(detailTarget.last_heartbeat_at, now) ? ' is-online' : ''}`}>
+                <span className="inst-status-dot-inline" aria-hidden />
+                {isInstanceOnline(detailTarget.last_heartbeat_at, now) ? '在线' : '离线'}
+              </span>
+            </div>
+
+            <section className="inst-detail-section" aria-label="设备信息">
+              <h4>设备信息</h4>
+              <dl className="inst-detail-facts">
+                <div><dt>实例 ID</dt><dd className="inst-detail-id">{detailTarget.instance_id}</dd></div>
+                <div><dt>连接状态</dt><dd>{detailTarget.status || '—'}</dd></div>
+                <div><dt>IP 地址</dt><dd>{detailTarget.host?.ip || '—'}</dd></div>
+                <div><dt>运行时长</dt><dd>{formatUptime(detailTarget.host?.uptime_sec)}</dd></div>
+                <div><dt>温度</dt><dd>{formatTempC(detailTarget.host?.temp_c)}</dd></div>
+              </dl>
+            </section>
+
+            <section className="inst-detail-section" aria-label="资源用量">
+              <h4>资源用量</h4>
+              <div className="inst-detail-metrics">
+                {([
+                  ['CPU', detailTarget.host?.cpu_pct],
+                  ['内存', detailTarget.host?.mem_pct],
+                  ['磁盘', detailTarget.host?.disk_pct],
+                ] as const).map(([label, value]) => (
+                  <div className="inst-detail-metric" key={label}>
+                    <div className="inst-detail-metric-label"><span>{label}</span><strong>{formatPct(value)}%</strong></div>
+                    <div className="inst-detail-meter" role="meter" aria-label={`${label}使用率`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={formatPct(value)}>
+                      <span style={{ width: `${formatPct(value)}%` }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
           </div>
         ) : null}
       </Modal>

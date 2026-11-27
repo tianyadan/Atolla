@@ -3,6 +3,7 @@ import { useLocale } from './i18n/useLocale.js'
 import { hasBearerToken, shouldForceLogout } from './authRequest.js'
 import DatabaseSourcesPanel from './DatabaseSourcesPanel.jsx'
 import ServerSourcesPanel from './ServerSourcesPanel.jsx'
+import SettingsSelect from './SettingsSelect.jsx'
 
 const API = '/api'
 
@@ -325,10 +326,10 @@ export default function AgentSkillsPanel({
   return (
     <div className="sk-panel">
       <div className="sk-tabs" role="tablist">
-        <button type="button" className={activeTab === 'installed' ? 'active' : ''} disabled={disabled} onClick={() => onTabChange?.('installed')}>
+        <button type="button" role="tab" aria-selected={activeTab === 'installed'} className={activeTab === 'installed' ? 'active' : ''} disabled={disabled} onClick={() => onTabChange?.('installed')}>
           {t('agentSettings.skillsInstalled', { n: installedList.length })}
         </button>
-        <button type="button" className={activeTab === 'store' ? 'active' : ''} disabled={disabled} onClick={() => onTabChange?.('store')}>
+        <button type="button" role="tab" aria-selected={activeTab === 'store'} className={activeTab === 'store' ? 'active' : ''} disabled={disabled} onClick={() => onTabChange?.('store')}>
           {t('agentSettings.skillsStore')}
         </button>
       </div>
@@ -436,16 +437,23 @@ export default function AgentSkillsPanel({
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); loadStore() } }}
               />
             </label>
-            <label className="sk-cat-select">
+            <div className="sk-cat-select">
               <span className="sk-cat-ico"><IconStack size={13} /></span>
-              <select value={category} disabled={disabled} onChange={(e) => setCategory(e.target.value)}>
-                <option value="">{t('agentSettings.skillsAllCats')}</option>
-                <option value="engine">{t('agentSettings.cat.engine')}</option>
-                <option value="data">{t('agentSettings.cat.data')}</option>
-                <option value="ops">{t('agentSettings.cat.ops')}</option>
-                <option value="custom">{t('agentSettings.cat.custom')}</option>
-              </select>
-            </label>
+              <SettingsSelect
+                value={category}
+                disabled={disabled}
+                ariaLabel={t('agentSettings.skillsAllCats')}
+                className="settings-select-compact sk-category-control"
+                options={[
+                  { value: '', label: t('agentSettings.skillsAllCats') },
+                  { value: 'engine', label: t('agentSettings.cat.engine') },
+                  { value: 'data', label: t('agentSettings.cat.data') },
+                  { value: 'ops', label: t('agentSettings.cat.ops') },
+                  { value: 'custom', label: t('agentSettings.cat.custom') },
+                ]}
+                onChange={setCategory}
+              />
+            </div>
             <button type="button" className="sk-btn-publish" disabled={busy || disabled} onClick={() => setPublishOpen(true)}>
               {t('agentSettings.skillsPublish')}
             </button>
@@ -574,17 +582,15 @@ export default function AgentSkillsPanel({
             <div className="sk-publish-row">
               <label>
                 {t('agentSettings.skillsIcon')}
-                <select value={pub.icon_key} disabled={busy} onChange={(e) => setPub({ ...pub, icon_key: e.target.value })}>
-                  {Object.keys(ICON_GLYPH).map((k) => <option key={k} value={k}>{k}</option>)}
-                </select>
+                <SettingsSelect value={pub.icon_key} disabled={busy} ariaLabel={t('agentSettings.skillsIcon')} options={Object.keys(ICON_GLYPH).map((key) => ({ value: key, label: key }))} onChange={(next) => setPub({ ...pub, icon_key: next })} />
               </label>
               <label>
                 {t('agentSettings.skillsRisk')}
-                <select value={pub.risk} disabled={busy} onChange={(e) => setPub({ ...pub, risk: e.target.value })}>
-                  <option value="low">{t('agentSettings.riskShort.low')}</option>
-                  <option value="mid">{t('agentSettings.riskShort.mid')}</option>
-                  <option value="high">{t('agentSettings.riskShort.high')}</option>
-                </select>
+                <SettingsSelect value={pub.risk} disabled={busy} ariaLabel={t('agentSettings.skillsRisk')} options={[
+                  { value: 'low', label: t('agentSettings.riskShort.low') },
+                  { value: 'mid', label: t('agentSettings.riskShort.mid') },
+                  { value: 'high', label: t('agentSettings.riskShort.high') },
+                ]} onChange={(next) => setPub({ ...pub, risk: next })} />
               </label>
             </div>
             <div className="modal-actions">
@@ -603,4 +609,3 @@ function defaultCaps(caps) {
   if (typeof caps[0] === 'string') return caps
   return caps.filter((c) => c.default_on !== false).map((c) => c.id)
 }
-

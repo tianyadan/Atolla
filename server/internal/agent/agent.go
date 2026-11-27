@@ -273,7 +273,7 @@ func (r *Runner) AskStreamWithImagesPhase(ctx context.Context, dir, systemPrompt
 	if timeout <= 0 {
 		timeout = 300 * time.Second
 	}
-	if warm := r.warmRuntime(); warm != nil && hook.ConvID > 0 {
+	if warm := r.warmRuntime(); warm != nil && hook.ConvID > 0 && !RestrictedTools(ctx) {
 		return warm.Ask(ctx, dir, systemPrompt, question, history, onChunk, timeout, hook, onActivity, onMeta, onPhase, resumeSession, images, model)
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
@@ -293,6 +293,7 @@ func (r *Runner) AskStreamWithImagesPhase(ctx context.Context, dir, systemPrompt
 		"--include-partial-messages",
 		"--permission-mode", "default",
 	}
+	args = appendRestrictedClaudeArgs(ctx, args)
 	if rs := strings.TrimSpace(resumeSession); rs != "" {
 		args = append(args, "--resume", rs)
 	}
@@ -302,6 +303,7 @@ func (r *Runner) AskStreamWithImagesPhase(ctx context.Context, dir, systemPrompt
 	if st := hook.Settings(); st != "" {
 		args = append(args, "--settings", st)
 	}
+	args = appendClaudeMCPArgs(ctx, args)
 	if systemPrompt != "" {
 		args = append(args, "--append-system-prompt", systemPrompt)
 	}
@@ -435,6 +437,18 @@ func (r *Runner) AskStreamWithImagesPhase(ctx context.Context, dir, systemPrompt
 		onMeta(lastMeta)
 	}
 	return full.String(), ms, resultErr
+}
+
+func appendRestrictedClaudeArgs(ctx context.Context, args []string) []string {
+	if RestrictedTools(ctx) {
+		// 空内建工具集且不加载工作区 MCP；不能仅依赖提示词来禁止终端执行。
+		args = append(args, "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "")
+		if MCPRuntimeFromContext(ctx).LeaderTools {
+			args = append(args, "--allowedTools", "mcp__atolla_leader__reply_user,mcp__atolla_leader__tool_details,mcp__atolla_leader__task_status,mcp__atolla_leader__estimate_duration,mcp__atolla_leader__dispatch_task,mcp__atolla_leader__queue_action,mcp__atolla_leader__agent_info,mcp__atolla_leader__agent_manage")
+		}
+		return args
+	}
+	return args
 }
 
 // Ask 保留非流式(兼容/测试用)。

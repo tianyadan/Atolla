@@ -312,6 +312,22 @@ func (b *Bridge) PushAgentsSnapshotNow() {
 	}
 }
 
+// DeleteAvatarPackNow 在中继创建墓碑；本机删除仍由素材服务负责。
+func (b *Bridge) DeleteAvatarPackNow(packID string) error {
+	if b == nil || b.Config == nil || !b.Config.Ready() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := b.newClient(b.Config.Get()).DeleteAvatarPack(ctx, packID)
+	if err != nil {
+		b.setErr(err.Error())
+		return err
+	}
+	b.setOK()
+	return nil
+}
+
 // PushAgentMessagesSnapshot pushes recent messages (+ agents/tasks) after a remote ask finishes.
 func (b *Bridge) PushAgentMessagesSnapshot(agentID int64) {
 	if b == nil || b.Config == nil || b.Store == nil || !b.Config.Ready() {

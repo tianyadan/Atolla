@@ -112,6 +112,9 @@ func (s *Store) ClearConversationEngineMeta(ctx context.Context, convID int64) e
 	if convID <= 0 {
 		return nil
 	}
+	if err := s.ClearLeaderEngineSession(ctx, convID); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE conversations SET engine_session_id=NULL, engine_used_tokens=0, engine_window_tokens=0,
 		 engine_total_tokens=0, engine_context_source='', engine_context_updated_at=NULL,

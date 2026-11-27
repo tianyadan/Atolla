@@ -19,6 +19,10 @@ func handlePing(_ *ExecContext) (any, error) {
 
 // handleSyncAgents loads managed agents and pushes agents snapshot (with folder/avatar/plan).
 func handleSyncAgents(ec *ExecContext) (any, error) {
+	// 上传失败时继续发布不带自定义引用的镜像，客户端会显示 jelly_color。
+	if err := SyncPendingAvatarPacks(ec); err != nil {
+		return nil, err
+	}
 	agents, err := ec.Store.ListManagedAgents(ec.Context)
 	if err != nil {
 		return nil, err
@@ -95,6 +99,7 @@ func handleSyncAgents(ec *ExecContext) (any, error) {
 			ContextUpdatedAt: ctxUpdated,
 			Anomaly:          anomaly,
 		}, live, planByAgent[strconv.FormatInt(a.ID, 10)])
+		applyAvatarPackMirror(ec.Context, ec.Store, a, payload)
 		rows = append(rows, map[string]any{
 			"agent_id":     strconv.FormatInt(a.ID, 10),
 			"display_name": a.Name,

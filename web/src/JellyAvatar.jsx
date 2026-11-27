@@ -9,6 +9,7 @@ import {
   pickSpriteScale,
   prefersReducedMotion,
 } from './jellySprite.js'
+import { fetchAvatarPackSprite } from './avatarPacks.js'
 
 /** 漂浮 / 跳动时序（与 animations.json 一致） */
 const FLOAT_MS = 3000
@@ -44,6 +45,8 @@ export default function JellyAvatar({
   className = '',
   title,
   'aria-label': ariaLabel,
+  packId = '',
+  packVersion = 0,
 }) {
   const safeColor = isJellyColor(color) ? normalizeJellyColor(color) : 'blue'
   const px = Math.max(8, Math.round(Number(size) || 32))
@@ -51,6 +54,7 @@ export default function JellyAvatar({
   const [frame, setFrame] = useState(0)
   const [reduced, setReduced] = useState(() => prefersReducedMotion())
   const [flashOn, setFlashOn] = useState(true)
+  const [customObjectURL, setCustomObjectURL] = useState('')
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return undefined
@@ -104,6 +108,28 @@ export default function JellyAvatar({
 
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
   const scale = pickSpriteScale(px, dpr)
+  const hasCustomPack = Boolean(packId && Number(packVersion) > 0)
+
+  useEffect(() => {
+    if (!hasCustomPack || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      setCustomObjectURL('')
+      return undefined
+    }
+    let active = true
+    let objectURL = ''
+    setCustomObjectURL('')
+    void fetchAvatarPackSprite(packId, packVersion, scale).then((blob) => {
+      if (!active) return
+      objectURL = URL.createObjectURL(blob)
+      setCustomObjectURL(objectURL)
+    }).catch(() => {
+      if (active) setCustomObjectURL('')
+    })
+    return () => {
+      active = false
+      if (objectURL) URL.revokeObjectURL(objectURL)
+    }
+  }, [hasCustomPack, packId, packVersion, scale])
   const sheetW = JELLY_FRAMES * px
   const sheetH = JELLY_ACTION_ROWS * px
   const bgX = -frame * px
@@ -137,7 +163,7 @@ export default function JellyAvatar({
         width: px,
         height: px,
         '--jelly-cell': `${cellPx}px`,
-        backgroundImage: `url(${jellySpriteUrl(safeColor, scale)})`,
+        backgroundImage: `url(${customObjectURL || jellySpriteUrl(safeColor, scale)})`,
         backgroundSize: `${sheetW}px ${sheetH}px`,
         backgroundPosition: `${bgX}px ${bgY}px`,
         transform,
