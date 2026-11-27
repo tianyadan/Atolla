@@ -238,6 +238,7 @@ struct IslandRootView: View {
     }
     // morph 已由 DisplayLink 逐帧插值，禁止 SwiftUI 隐式动画再插一层（会掉帧/卡顿）
     .transaction { $0.animation = nil }
+    .ignoresSafeArea()
     .onAppear {
       morph.syncIdle(
         width: collapsedW,
