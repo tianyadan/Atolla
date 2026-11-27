@@ -3458,6 +3458,13 @@ details.ma-tasks summary { cursor: pointer; color: #dddddd; font-weight: 500; }
   background: #20242c; color: #f2f4f8; border: 1px solid #303640;
   border-radius: 17px 17px 17px 5px; line-height: 1.55;
 }
+/* Markdown 默认正文也带气泡样式；Leader 只让外层容器绘制一次。 */
+.ma-leader-mode .ma-timeline-assistant > .msg-body {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  line-height: inherit;
+}
 .ma-leader-mode .msg.assistant .ma-timeline-assistant p { margin: 0 0 .4em; }
 .ma-leader-mode .msg.assistant .ma-timeline-assistant p:last-child { margin-bottom: 0; }
 .ma-leader-mode .msg.user .msg-body { border-radius: 17px 17px 5px 17px; }

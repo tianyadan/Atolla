@@ -13,6 +13,7 @@ import {
   filterConversationSummaries,
   groupRecentConversations,
   highestAgentState,
+  pickLeaderConversation,
   sortConversationSummaries,
   uniqueLatestAgentConversations,
 } from './modernWorkspaceModel.js'
@@ -79,6 +80,7 @@ export default function ModernWorkspace({
   const [dismissTarget, setDismissTarget] = useState(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
+  const [leaderOpenKey, setLeaderOpenKey] = useState(0)
   const [error, setError] = useState('')
   const [hoverAgent, setHoverAgent] = useState(null)
   const [workspaceDataReady, setWorkspaceDataReady] = useState(false)
@@ -287,6 +289,29 @@ export default function ModernWorkspace({
     )
   }
 
+  /** 点 Leader 时切到它自己的会话并强制重拉时间线；仅改高亮不会回显历史。 */
+  async function openLeaderChat() {
+    if (!leaderAgent?.id) return
+    setLeaderFocus(true)
+    setDrawerOpen(false)
+    if (!showChat) onOpenMenu?.('agents')
+    const item = pickLeaderConversation(conversations, leaderAgent.id)
+    try {
+      setError('')
+      if (item && conversationNeedsActivation(item)) {
+        await request(`${API}/admin/agents/${leaderAgent.id}/conversations/${item.id}/activate`, { method: 'POST' })
+        setSelected({ ...item, active: true })
+        await loadConversations()
+      } else if (item) {
+        setSelected({ ...item, active: true })
+      }
+    } catch (err) {
+      setError(err.message)
+    }
+    setRefreshKey((value) => value + 1)
+    setLeaderOpenKey((value) => value + 1)
+  }
+
   async function activateConversation(item) {
     setLeaderFocus(false)
     if (!conversationNeedsActivation(item)) {
@@ -378,11 +403,7 @@ export default function ModernWorkspace({
         </div>
         {leaderAgent && (
           <div className={`modern-leader-entry${leaderFocus ? ' is-active' : ''}`}>
-            <button type="button" className="modern-leader-open" onClick={() => {
-              setLeaderFocus(true)
-              setDrawerOpen(false)
-              if (!showChat) onOpenMenu?.('agents')
-            }} title={`与 ${leaderAgent.name} 对话`} aria-label={`与 Leader ${leaderAgent.name} 对话`}>
+            <button type="button" className="modern-leader-open" onClick={() => { void openLeaderChat() }} title={`与 ${leaderAgent.name} 对话`} aria-label={`与 Leader ${leaderAgent.name} 对话`}>
               <JellyAvatar color={resolveJellyColor(leaderAgent)} packId={leaderAgent.avatar_pack_id} packVersion={leaderAgent.avatar_pack_version} size={42} state="idle" />
               {!sidebarCollapsed && <span><strong>{leaderAgent.name}</strong><small>Leader</small></span>}
             </button>
@@ -570,6 +591,7 @@ export default function ModernWorkspace({
           onUnauthorized={onUnauthorized}
           active={showChat}
           conversationRefreshKey={refreshKey}
+          focusEpoch={leaderOpenKey}
           openHire={hireOpen || openHire}
           openSettings={openSettings}
           onHireConsumed={() => { setHireOpen(false); onHireConsumed?.() }}

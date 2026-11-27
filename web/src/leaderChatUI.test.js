@@ -5,6 +5,18 @@ import fs from 'node:fs'
 const source = fs.readFileSync(new URL('./ManagedAgents.jsx', import.meta.url), 'utf8')
 const styles = fs.readFileSync(new URL('./App.css', import.meta.url), 'utf8')
 
+test('点击 Leader 会激活它自己的会话并强制重拉历史', () => {
+  const workspace = fs.readFileSync(new URL('./ModernWorkspace.jsx', import.meta.url), 'utf8')
+  assert.match(workspace, /async function openLeaderChat\(\)/)
+  assert.match(workspace, /pickLeaderConversation\(conversations, leaderAgent\.id\)/)
+  assert.match(workspace, /conversations\/\$\{item\.id\}\/activate/)
+  assert.match(workspace, /setRefreshKey\(\(value\) => value \+ 1\)/)
+  assert.match(workspace, /setLeaderOpenKey\(\(value\) => value \+ 1\)/)
+  assert.match(workspace, /onClick=\{\(\) => \{ void openLeaderChat\(\) \}\}/)
+  assert.match(source, /focusEpoch = 0/)
+  assert.match(source, /\[focusAgentId, focusEpoch, openSettings\]/)
+})
+
 test('Leader 专属头部只显示身份与名字，避免普通数字人的监控控件挤占空间', () => {
   const header = source.match(/<header className="ma-detail-head">([\s\S]*?)<div className="ma-detail-tools">/)?.[1] || ''
   assert.ok(/!leaderMode && <EngineTagWithSkills/.test(header), '引擎标签应仅出现在普通数字人模式')
@@ -23,6 +35,13 @@ test('Leader 系统与状态反馈也保留在气泡聊天流', () => {
   assert.match(source, /\['user', 'assistant', 'system', 'status'\]\.includes\(row\.m\?\.role\)/)
   assert.match(source, /row\.m\.role === 'system' \? \([\s\S]*?leaderMode \? <div className="ma-timeline-assistant"/)
   assert.match(source, /row\.m\.role === 'status' \? \([\s\S]*?leaderMode \? <div className="ma-timeline-assistant"/)
+})
+
+test('Leader 消息只有外层气泡，Markdown 正文不再绘制内层背景和留白', () => {
+  const inner = styles.match(/\.ma-leader-mode \.ma-timeline-assistant > \.msg-body\s*\{([^}]*)\}/)?.[1] || ''
+  assert.match(inner, /background:\s*transparent\s*;/)
+  assert.match(inner, /padding:\s*0\s*;/)
+  assert.match(inner, /border-radius:\s*0\s*;/)
 })
 
 test('Leader 确认卡由持久消息 ID 恢复且只调用服务端决策接口', () => {

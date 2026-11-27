@@ -132,7 +132,7 @@ func (s *Store) ProcessCommandsPage(ctx context.Context, conversationID, firstID
 		conversationID, firstID, lastID).Scan(&total); err != nil {
 		return nil, 0, false, err
 	}
-	query := `SELECT id, conversation_id, role, content, status, workspace_path, reply_ms,
+	query := `SELECT id, conversation_id, role, content, status, IFNULL(workspace_path,''), IFNULL(reply_ms,0),
 	                 IFNULL(exclude_from_context,0), IFNULL(CAST(meta_json AS CHAR), ''), created_at
 	          FROM messages
 	          WHERE conversation_id=? AND role='command' AND id BETWEEN ? AND ?`
@@ -175,7 +175,7 @@ func (s *Store) ProcessCommandsPage(ctx context.Context, conversationID, firstID
 
 func (s *Store) messageByID(ctx context.Context, conversationID, messageID int64) (*Message, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, conversation_id, role, content, status, workspace_path, reply_ms,
+		`SELECT id, conversation_id, role, content, status, IFNULL(workspace_path,''), IFNULL(reply_ms,0),
 		        IFNULL(exclude_from_context,0), IFNULL(CAST(meta_json AS CHAR), ''), created_at
 		 FROM messages WHERE conversation_id=? AND id=?`, conversationID, messageID)
 	return scanMessage(row)

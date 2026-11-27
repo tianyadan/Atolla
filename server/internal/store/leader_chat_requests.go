@@ -23,9 +23,10 @@ func (s *Store) ListLeaderVisibleStages(ctx context.Context, convID int64, reque
 	rows, err := s.db.QueryContext(ctx, `SELECT st.stage,st.message_id,m.content,m.meta_json
 		FROM leader_chat_stages st JOIN leader_chat_requests r ON r.id=st.request_id
 		JOIN messages m ON m.id=st.message_id AND m.conversation_id=r.conversation_id
-		WHERE st.request_id=? AND r.conversation_id=? AND st.stage IN
+		WHERE st.request_id=? AND r.conversation_id=? AND (st.stage IN
 		('quick','done','queued','executing','pending_dispatch','needs_confirmation','failed',
-		 'decision_succeeded','decision_rejected','decision_expired','decision_failed','decision_stale','decision_uncertain')
+			 'decision_succeeded','decision_rejected','decision_expired','decision_failed','decision_stale','decision_uncertain')
+		 OR st.stage LIKE 'msg_%' OR st.stage LIKE 'task_%')
 		ORDER BY st.message_id`, requestID, convID)
 	if err != nil {
 		return nil, err
@@ -175,7 +176,66 @@ func (s *Store) FinishLeaderToolReply(ctx context.Context, id, text string, inpu
 	return s.finishLeaderQuick(ctx, id, text, input, output, ms, "tool_replied")
 }
 
-// MarkLeaderToolActive 在首次平台调用前留下可恢复标记；无需先生成 reply_user 气泡。
+// InsertLeaderUserMessage 在同一事务内写聊天消息与可见阶段；提交成功后 SSE 才能读取。
+func (s *Store) InsertLeaderUserMessage(ctx context.Context, requestID string, leaderID int64, content, messageType string, relatedTaskID int64) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var convID, storedLeaderID int64
+	var state string
+	if err = tx.QueryRowContext(ctx, `SELECT conversation_id,leader_id,state FROM leader_chat_requests WHERE id=?`, requestID).Scan(&convID, &storedLeaderID, &state); err != nil {
+		return 0, err
+	}
+	if storedLeaderID != leaderID || (state != "replying" && state != "tool_active" && state != "tool_replied") {
+		return 0, fmt.Errorf("Leader 消息会话无效")
+	}
+	if relatedTaskID > 0 {
+		var taskAgentID int64
+		if err = tx.QueryRowContext(ctx, `SELECT agent_id FROM agent_task_queue WHERE id=?`, relatedTaskID).Scan(&taskAgentID); err == sql.ErrNoRows {
+			return 0, fmt.Errorf("关联任务不存在")
+		} else if err != nil {
+			return 0, err
+		}
+		if taskAgentID == leaderID {
+			return 0, fmt.Errorf("关联任务无效")
+		}
+	}
+	metaFields := map[string]any{
+		"leader_request_id": requestID,
+		"leader_stage":      messageType,
+		"sender_type":       "leader",
+		"sender_id":         leaderID,
+		"conversation_id":   convID,
+		"message_type":      messageType,
+	}
+	if relatedTaskID > 0 {
+		metaFields["related_task_id"] = relatedTaskID
+	}
+	meta, err := json.Marshal(metaFields)
+	if err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO messages (conversation_id,role,content,status,workspace_path,reply_ms,exclude_from_context,meta_json)
+		VALUES (?,'assistant',?,'ok','',0,1,`+s.jsonParam()+`)`, convID, content, string(meta))
+	if err != nil {
+		return 0, err
+	}
+	messageID, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO leader_chat_stages (request_id,stage,message_id) VALUES (?,?,?)`, requestID, fmt.Sprintf("msg_%d", messageID), messageID); err != nil {
+		return 0, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE leader_chat_requests SET state='tool_replied',quick_text=CASE WHEN quick_text='' THEN ? ELSE quick_text END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND state IN ('replying','tool_active','tool_replied')`, content, requestID); err != nil {
+		return 0, err
+	}
+	return messageID, tx.Commit()
+}
+
+// MarkLeaderToolActive 在首次平台调用前留下可恢复标记；无需先生成用户消息气泡。
 func (s *Store) MarkLeaderToolActive(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE leader_chat_requests SET state='tool_active',updated_at=CURRENT_TIMESTAMP WHERE id=? AND state='replying'`, id)
 	return err

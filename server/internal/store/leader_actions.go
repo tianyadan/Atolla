@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -55,6 +56,22 @@ type LeaderDispatchAudit struct {
 	HealthReason    string                `json:"health_reason"`
 	LastProgressAt  *time.Time            `json:"last_progress_at,omitempty"`
 	NextCheckAt     *time.Time            `json:"next_check_at,omitempty"`
+}
+
+// LeaderTaskResult 是 Leader 按 task_id 读取的 Worker 交付事实。
+// 完整正文仍以 Worker 会话消息为事实源，这里只返回受限长度的查询结果。
+type LeaderTaskResult struct {
+	TaskID           int64
+	AgentID          int64
+	ConversationID   int64
+	Status           string
+	StartedAt        *time.Time
+	FinishedAt       *time.Time
+	Error            string
+	Result           string
+	ResultMessageID  int64
+	ResultTruncated  bool
+	ResultTotalRunes int
 }
 
 func (s *Store) EnsureLeaderActionSchema(ctx context.Context) error {
@@ -314,10 +331,73 @@ func (s *Store) FlushLeaderTaskStages(ctx context.Context, requestID string) err
 			return err
 		}
 	}
-	if status == TaskDone || status == TaskFailed {
+	if status == TaskDone || status == TaskFailed || status == TaskCancelled {
 		_, err = s.ReportLeaderTaskTerminal(ctx, taskID)
 	}
 	return err
+}
+
+// GetLeaderTaskResult 校验任务由当前 Leader 会话派发后，按需读取 Worker 的真实最终输出。
+// 固定上限避免将超大交付无条件注入模型上下文；调用方可根据截断元数据提示用户查看原会话。
+func (s *Store) GetLeaderTaskResult(ctx context.Context, leaderID, leaderConversationID, taskID int64) (*LeaderTaskResult, error) {
+	const maxResultRunes = 12000
+	row := s.db.QueryRowContext(ctx, `SELECT q.id,q.agent_id,q.conversation_id,q.status,q.error_text,q.started_at,q.finished_at
+		FROM leader_actions a JOIN agent_task_queue q ON q.id=a.task_id
+		WHERE a.action='dispatch_task' AND a.status='succeeded' AND a.leader_id=?
+		AND a.conversation_id=? AND a.task_id=? ORDER BY a.created_at DESC LIMIT 1`, leaderID, leaderConversationID, taskID)
+	var out LeaderTaskResult
+	var failure sql.NullString
+	var started, finished sql.NullTime
+	if err := row.Scan(&out.TaskID, &out.AgentID, &out.ConversationID, &out.Status, &failure, &started, &finished); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	out.Error = failure.String
+	if started.Valid {
+		value := started.Time
+		out.StartedAt = &value
+	}
+	if finished.Valid {
+		value := finished.Time
+		out.FinishedAt = &value
+	}
+	if out.Status != TaskDone || out.ConversationID <= 0 {
+		return &out, nil
+	}
+	var userMessageID sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(user_message_id) FROM agent_ask_logs
+		WHERE task_id=? AND conversation_id=? AND status=?`, taskID, out.ConversationID, AgentAskStatusCompleted).Scan(&userMessageID); err != nil {
+		return nil, err
+	}
+	if !userMessageID.Valid || userMessageID.Int64 <= 0 {
+		return &out, nil
+	}
+	query := `SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant' AND status='ok'
+		AND exclude_from_context=0 AND content<>'' AND id>?`
+	args := []any{out.ConversationID, userMessageID.Int64}
+	if out.FinishedAt != nil {
+		query += ` AND created_at<=?`
+		args = append(args, out.FinishedAt.Truncate(time.Second).Format("2006-01-02 15:04:05"))
+	}
+	query += ` ORDER BY id DESC LIMIT 1`
+	var full string
+	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&out.ResultMessageID, &full); err != nil {
+		if err == sql.ErrNoRows {
+			return &out, nil
+		}
+		return nil, err
+	}
+	runes := []rune(full)
+	out.ResultTotalRunes = len(runes)
+	if len(runes) > maxResultRunes {
+		out.Result = string(runes[:maxResultRunes])
+		out.ResultTruncated = true
+	} else {
+		out.Result = full
+	}
+	return &out, nil
 }
 
 // ReportLeaderTaskTerminal 将终态回执与去重标记一起提交；重试不会发送第二条消息。
@@ -328,27 +408,42 @@ func (s *Store) ReportLeaderTaskTerminal(ctx context.Context, taskID int64) (boo
 		return false, err
 	}
 	defer tx.Rollback()
-	query := `SELECT a.id,a.message_id,a.conversation_id,q.agent_id,q.conversation_id,q.status,q.error_text,q.started_at,q.finished_at
+	query := `SELECT a.id,a.message_id,a.conversation_id,q.agent_id,q.conversation_id,q.question,
+		COALESCE(ma.name,'Worker'),q.status,q.error_text,q.started_at,q.finished_at
 		FROM leader_actions a JOIN agent_task_queue q ON q.id=a.task_id
+		LEFT JOIN managed_agents ma ON ma.id=q.agent_id
 		LEFT JOIN leader_chat_requests r ON r.message_id=a.message_id
 		LEFT JOIN leader_chat_stages stage ON stage.request_id=r.id AND stage.stage='queued'
 		WHERE a.action='dispatch_task' AND a.status='succeeded' AND a.task_id=? AND a.reported_at IS NULL
-		AND q.status IN (?,?) AND (r.id IS NULL OR stage.message_id IS NOT NULL)`
+		AND q.status IN (?,?,?) AND (r.id IS NULL OR stage.message_id IS NOT NULL)`
 	if s.driver == DriverMySQL {
 		query += ` FOR UPDATE`
 	}
-	var actionID, status string
+	var actionID, taskTitle, workerName, status string
 	var leaderConv, agentID, taskConv, sourceMessageID int64
 	var failure sql.NullString
 	var started, finished sql.NullTime
-	err = tx.QueryRowContext(ctx, query, taskID, TaskDone, TaskFailed).Scan(&actionID, &sourceMessageID, &leaderConv, &agentID, &taskConv, &status, &failure, &started, &finished)
+	err = tx.QueryRowContext(ctx, query, taskID, TaskDone, TaskFailed, TaskCancelled).Scan(&actionID, &sourceMessageID, &leaderConv, &agentID, &taskConv, &taskTitle, &workerName, &status, &failure, &started, &finished)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	text := fmt.Sprintf("任务 #%d 已完成；暂无可核验的交付摘要，请查看原对话。", taskID)
+	workerName = truncateRunes(strings.TrimSpace(workerName), 30)
+	if workerName == "" {
+		workerName = "Worker"
+	}
+	taskTitle = truncateRunes(strings.Join(strings.Fields(strings.TrimSpace(taskTitle)), " "), 45)
+	if taskTitle == "" {
+		taskTitle = "未命名任务"
+	}
+	completedAt := "未记录"
+	if finished.Valid {
+		completedAt = finished.Time.Format("2006-01-02 15:04:05")
+	}
+	resultSummary := "暂无可核验结果"
+	var resultMessageID int64
 	if status == TaskDone && started.Valid && finished.Valid {
 		var output string
 		// messages.created_at 使用数据库默认秒级时间；队列时间带亚秒，按消息列精度比较。
@@ -360,14 +455,14 @@ func (s *Store) ReportLeaderTaskTerminal(ctx context.Context, taskID int64) (boo
 		}
 		if userMessageID.Valid && userMessageID.Int64 > 0 {
 			// 有回合关联时使用消息 ID 边界，避免同一秒内把上一任务的输出当作本次交付。
-			err = tx.QueryRowContext(ctx, `SELECT content FROM messages WHERE conversation_id=? AND role='assistant' AND status='ok'
+			err = tx.QueryRowContext(ctx, `SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant' AND status='ok'
 				AND exclude_from_context=0 AND content<>'' AND id>? AND created_at<=?
-				ORDER BY id DESC LIMIT 1`, taskConv, userMessageID.Int64, finishSecond).Scan(&output)
+				ORDER BY id DESC LIMIT 1`, taskConv, userMessageID.Int64, finishSecond).Scan(&resultMessageID, &output)
 		} else {
 			// 兼容老队列：没有 task_id 的历史审计只能按秒级运行窗口查找。
-			err = tx.QueryRowContext(ctx, `SELECT content FROM messages WHERE conversation_id=? AND role='assistant' AND status='ok'
+			err = tx.QueryRowContext(ctx, `SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant' AND status='ok'
 				AND exclude_from_context=0 AND content<>'' AND created_at>=? AND created_at<=?
-				ORDER BY id DESC LIMIT 1`, taskConv, startSecond, finishSecond).Scan(&output)
+				ORDER BY id DESC LIMIT 1`, taskConv, startSecond, finishSecond).Scan(&resultMessageID, &output)
 		}
 		if err != nil && err != sql.ErrNoRows {
 			return false, err
@@ -377,19 +472,52 @@ func (s *Store) ReportLeaderTaskTerminal(ctx context.Context, taskID int64) (boo
 			brief := strings.Join(strings.Fields(strings.TrimSpace(output)), " ")
 			brief = strings.TrimLeft(brief, "#*- ")
 			if brief != "" {
-				text = fmt.Sprintf("任务 #%d 已完成，交付：%s", taskID, brief)
+				resultSummary = truncateRunes(brief, 90)
 			}
 		}
 	}
+	text := fmt.Sprintf("%s 完成任务 #%d「%s」；状态：已完成；结果摘要：%s；完成时间：%s", workerName, taskID, taskTitle, resultSummary, completedAt)
 	if status == TaskFailed {
-		reason := strings.TrimSpace(truncateRunes(failure.String, 65))
+		reason := strings.TrimSpace(truncateRunes(failure.String, 90))
 		if reason == "" {
 			reason = "未记录具体原因"
 		}
-		text = fmt.Sprintf("任务 #%d 执行失败：%s。请打开原对话查看详情。", taskID, reason)
+		text = fmt.Sprintf("%s 的任务 #%d「%s」执行失败；错误原因：%s；完成时间：%s", workerName, taskID, taskTitle, reason, completedAt)
 	}
-	text = truncateRunes(text, 100)
-	metaFields := map[string]any{"leader_task_agent_id": agentID, "leader_task_conversation_id": taskConv}
+	if status == TaskCancelled {
+		reason := strings.TrimSpace(truncateRunes(failure.String, 90))
+		if reason == "" {
+			reason = "任务已取消"
+		}
+		text = fmt.Sprintf("%s 的任务 #%d「%s」已取消；原因：%s；完成时间：%s", workerName, taskID, taskTitle, reason, completedAt)
+	}
+	text = truncateRunes(text, 220)
+	messageType := "worker_result"
+	if status == TaskFailed {
+		messageType = "worker_error"
+	} else if status == TaskCancelled {
+		messageType = "worker_cancelled"
+	}
+	resultReference := map[string]any{"task_id": taskID, "conversation_id": taskConv}
+	if resultMessageID > 0 {
+		resultReference["message_id"] = resultMessageID
+	}
+	metaFields := map[string]any{
+		"sender_type":                 "platform",
+		"sender_id":                   0,
+		"conversation_id":             leaderConv,
+		"message_type":                messageType,
+		"platform_event":              "worker_task_terminal",
+		"related_task_id":             taskID,
+		"task_status":                 status,
+		"task_title":                  taskTitle,
+		"worker_id":                   agentID,
+		"worker_name":                 workerName,
+		"completed_at":                completedAt,
+		"result_reference":            resultReference,
+		"leader_task_agent_id":        agentID,
+		"leader_task_conversation_id": taskConv,
+	}
 	var requestID string
 	lookupErr := tx.QueryRowContext(ctx, `SELECT id FROM leader_chat_requests WHERE message_id=?`, sourceMessageID).Scan(&requestID)
 	if lookupErr != nil && lookupErr != sql.ErrNoRows {
@@ -400,6 +528,8 @@ func (s *Store) ReportLeaderTaskTerminal(ctx context.Context, taskID int64) (boo
 	}
 	if status == TaskDone {
 		metaFields["leader_stage"] = "done"
+	} else if status == TaskCancelled {
+		metaFields["leader_stage"] = "cancelled"
 	} else {
 		metaFields["leader_stage"] = "failed"
 	}
@@ -414,9 +544,20 @@ func (s *Store) ReportLeaderTaskTerminal(ctx context.Context, taskID int64) (boo
 	if n, _ := res.RowsAffected(); n != 1 {
 		return false, nil
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO messages (conversation_id,role,content,status,exclude_from_context,meta_json)
-		VALUES (?,?,?,'ok',1,`+s.jsonParam()+`)`, leaderConv, "assistant", text, string(meta)); err != nil {
+	messageResult, err := tx.ExecContext(ctx, `INSERT INTO messages (conversation_id,role,content,status,exclude_from_context,meta_json)
+		VALUES (?,?,?,'ok',1,`+s.jsonParam()+`)`, leaderConv, "assistant", text, string(meta))
+	if err != nil {
 		return false, err
+	}
+	messageID, err := messageResult.LastInsertId()
+	if err != nil {
+		return false, err
+	}
+	if requestID != "" {
+		stage := "task_" + strconv.FormatInt(taskID, 10)
+		if _, err = tx.ExecContext(ctx, `INSERT INTO leader_chat_stages (request_id,stage,message_id) VALUES (?,?,?)`, requestID, stage, messageID); err != nil {
+			return false, err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE conversations SET updated_at=? WHERE id=?`, time.Now().UTC(), leaderConv); err != nil {
 		return false, err
@@ -428,7 +569,7 @@ func (s *Store) ReportLeaderTaskTerminal(ctx context.Context, taskID int64) (boo
 func (s *Store) ListUnreportedLeaderTasks(ctx context.Context) ([]int64, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT a.task_id FROM leader_actions a JOIN agent_task_queue q ON q.id=a.task_id
 		WHERE a.action='dispatch_task' AND a.status='succeeded' AND a.reported_at IS NULL
-		AND q.status IN (?,?)`, TaskDone, TaskFailed)
+		AND q.status IN (?,?,?)`, TaskDone, TaskFailed, TaskCancelled)
 	if err != nil {
 		return nil, err
 	}

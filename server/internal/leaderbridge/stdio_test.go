@@ -95,3 +95,58 @@ func TestStdioDispatchToolExplainsPlatformRoutingAndOptionalDirection(t *testing
 	}
 	t.Fatal("dispatch_task not exposed")
 }
+
+func TestStdioExposesReusableUserMessageTool(t *testing.T) {
+	var out bytes.Buffer
+	if err := RunStdio(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`+"\n"), &out, "127.0.0.1:1", "isolated-test-token"); err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Result struct {
+			Tools []Tool `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range response.Result.Tools {
+		if tool.Name != "send_user_message" {
+			continue
+		}
+		props := tool.InputSchema["properties"].(map[string]any)
+		for _, name := range []string{"content", "message_type", "related_task_id"} {
+			if _, ok := props[name]; !ok {
+				t.Fatalf("send_user_message schema lacks %s: %#v", name, tool.InputSchema)
+			}
+		}
+		return
+	}
+	t.Fatal("send_user_message not exposed")
+}
+
+func TestStdioTaskStatusExplainsWorkerResultContract(t *testing.T) {
+	var out bytes.Buffer
+	if err := RunStdio(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`+"\n"), &out, "127.0.0.1:1", "isolated-test-token"); err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Result struct {
+			Tools []Tool `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range response.Result.Tools {
+		if tool.Name != "task_status" {
+			continue
+		}
+		for _, fact := range []string{"完整结果", "截断", "成功", "失败", "取消", "暂停"} {
+			if !strings.Contains(tool.Description, fact) {
+				t.Fatalf("task_status description lacks %q: %q", fact, tool.Description)
+			}
+		}
+		return
+	}
+	t.Fatal("task_status not exposed")
+}

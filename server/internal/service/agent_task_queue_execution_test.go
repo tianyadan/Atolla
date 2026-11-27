@@ -3,11 +3,69 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"atolla/server/internal/store"
 )
+
+func newLeaderQueueTerminalFixture(t *testing.T, actionID string) (*Service, *store.Store, int64, int64, int64) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.NewWithDriver(store.DriverSQLite, filepath.Join(t.TempDir(), "leader-queue-terminal.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaderID, err := st.CreateManagedAgent(ctx, store.ManagedAgentInput{Name: "Leader", Engine: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerID, err := st.CreateManagedAgent(ctx, store.ManagedAgentInput{Name: "Worker", Engine: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetLeaderAgentID(ctx, 0, leaderID); err != nil {
+		t.Fatal(err)
+	}
+	leaderConv, err := st.CreateAndActivateAgentConversation(ctx, leaderID, "Leader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerConv, err := st.CreateAndActivateAgentConversation(ctx, workerID, "Worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := store.LeaderActionRequest{
+		ID: actionID, MessageID: time.Now().UnixNano(), ConversationID: leaderConv.ID, LeaderID: leaderID,
+		Actor: "owner", Action: "dispatch_task", Payload: "{}", Summary: "派发", ExpiresAt: time.Now().Add(time.Minute),
+	}
+	taskID, err := st.CreateLeaderDispatch(ctx, action, workerID, workerConv.ID, "检查登录模块", "Worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Service{Store: st}, st, leaderConv.ID, workerID, taskID
+}
+
+func assertLeaderCancellationReported(t *testing.T, st *store.Store, leaderConv, taskID int64) {
+	t.Helper()
+	var count int
+	var content, meta string
+	if err := st.SQLDB().QueryRow(`SELECT COUNT(*) FROM messages WHERE conversation_id=? AND role='assistant'`, leaderConv).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("terminal notifications=%d want=1", count)
+	}
+	if err := st.SQLDB().QueryRow(`SELECT content,meta_json FROM messages WHERE conversation_id=? AND role='assistant'`, leaderConv).Scan(&content, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(content, "已取消") || !strings.Contains(meta, `"sender_type":"platform"`) || !strings.Contains(meta, `"related_task_id":`+fmt.Sprint(taskID)) {
+		t.Fatalf("cancel notification content=%q meta=%s", content, meta)
+	}
+}
 
 func TestBeginTaskQueueExecutionRejectsDuplicateAndCompletedTask(t *testing.T) {
 	st, err := store.NewWithDriver(store.DriverSQLite, filepath.Join(t.TempDir(), "queue-service.db"))
@@ -66,6 +124,31 @@ func TestInterruptPreferCancelsRunningWithoutEnqueue(t *testing.T) {
 	if err != nil || active != 0 {
 		t.Fatalf("active=%d err=%v, want 0", active, err)
 	}
+}
+
+func TestLeaderDispatchedQueuedCancellationReportsPlatformMessage(t *testing.T) {
+	ctx := context.Background()
+	svc, st, leaderConv, workerID, taskID := newLeaderQueueTerminalFixture(t, "cancel-queued")
+	if err := svc.CancelAgentTaskQueueItem(ctx, workerID, taskID); err != nil {
+		t.Fatal(err)
+	}
+	assertLeaderCancellationReported(t, st, leaderConv, taskID)
+	if err := svc.CancelAgentTaskQueueItem(ctx, workerID, taskID); err == nil {
+		t.Fatal("duplicate cancellation accepted")
+	}
+	assertLeaderCancellationReported(t, st, leaderConv, taskID)
+}
+
+func TestLeaderDispatchedRunningInterruptionReportsPlatformMessage(t *testing.T) {
+	ctx := context.Background()
+	svc, st, leaderConv, workerID, taskID := newLeaderQueueTerminalFixture(t, "cancel-running")
+	if claimed, err := st.ClaimQueuedAgentTask(ctx, workerID); err != nil || claimed == nil || claimed.ID != taskID {
+		t.Fatalf("claim=%+v err=%v", claimed, err)
+	}
+	if _, err := svc.InterruptPreferAgentTask(ctx, workerID, "插话立刻执行", nil); err != nil {
+		t.Fatal(err)
+	}
+	assertLeaderCancellationReported(t, st, leaderConv, taskID)
 }
 
 func TestContinueTaskQueueDoesNotRedispatchExecutingTask(t *testing.T) {

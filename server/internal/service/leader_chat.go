@@ -250,9 +250,9 @@ func (s *Service) runLeaderToolTurn(r *store.LeaderChatRequest, a *store.Managed
 	modelAgent := *a
 	modelAgent.ConversationID = r.ConversationID
 	modelCtx := agent.WithMCPRuntime(agent.WithRestrictedTools(runCtx), cfg)
-	system := "你是 Leader，只管理数字人与任务，不亲自执行代码。默认简短、自然地回答，不主动展开复杂解释；用户明确要求细节时再详细说明。纯对话直接回答；平台事实或操作必须调用 Atolla 工具并根据回执回答，可选用 reply_user 简短告知进展。Codex 内置 spawn_agent、wait_agent 不能代替 Atolla 平台工具。不要追问、虚报完成或暴露内部转发；禁止使用 shell、文件或其它工具。"
+	system := "你是 Leader，只管理数字人与任务，不亲自执行代码。默认简短、自然地回答，不主动展开复杂解释；用户明确要求细节时再详细说明。纯对话直接回答；平台事实或操作必须调用 Atolla 工具并根据回执回答。可按需要多次调用 send_user_message 发送简短进度、结果或通知，但不强制先发消息，最终回复仍正常输出。Codex 内置 spawn_agent、wait_agent 不能代替 Atolla 平台工具。不要追问、虚报完成或暴露内部转发；禁止使用 shell、文件或其它工具。"
 	if strings.HasPrefix(strings.ToLower(r.Locale), "en") {
-		system = "You are Leader. Reply naturally and briefly by default; explain details only when explicitly asked. Answer simple conversation directly. For platform facts or actions use Atolla tools and report their receipts; reply_user is optional for brief progress. Built-in spawn_agent and wait_agent must not replace Atolla tools. Never claim unverified actions, execute code, ask follow-up questions, or expose delegation."
+		system = "You are Leader. Reply naturally and briefly by default; explain details only when explicitly asked. Answer simple conversation directly. For platform facts or actions use Atolla tools and report their receipts. You may call send_user_message multiple times for brief progress, results, or notifications, but it is not a required first step and you still provide a normal final reply. Built-in spawn_agent and wait_agent must not replace Atolla tools. Never claim unverified actions, execute code, ask follow-up questions, or expose delegation."
 	}
 	out, _, runErr := s.runManagedEngine(modelCtx, &modelAgent, system, shortLeaderText(r.Question, 1200), "", nil, nil,
 		r.ConversationID, r.LeaderID, r.ConversationID, false, nil, atts.Attachments)
@@ -405,6 +405,14 @@ func (s *Service) finishLeaderToolTurn(r *store.LeaderChatRequest, t *leaderTool
 		}
 		if answer != "" {
 			if _, err := s.Store.InsertLeaderStage(context.Background(), r.ConversationID, r.ID, "done", shortLeaderText(answer, 180)); err != nil {
+				return err
+			}
+		}
+	}
+	if t.sentMessages > 0 && !t.read {
+		answer := strings.TrimSpace(out)
+		if answer != "" && !strings.HasPrefix(answer, "{") && !leaderClaimsUnverifiedAction(answer) {
+			if _, err := s.Store.InsertLeaderStage(context.Background(), r.ConversationID, r.ID, "done", answer); err != nil {
 				return err
 			}
 		}

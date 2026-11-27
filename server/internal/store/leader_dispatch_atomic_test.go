@@ -180,7 +180,36 @@ func TestLeaderTerminalReportIdempotentAndRecoverable(t *testing.T) {
 	if err := st.SQLDB().QueryRowContext(ctx, `SELECT content,meta_json FROM messages WHERE conversation_id=? AND role='assistant' ORDER BY id DESC LIMIT 1`, leaderConv.ID).Scan(&content, &meta); err != nil {
 		t.Fatal(err)
 	}
-	if count != 3 || !strings.Contains(content, "已完成") || !strings.Contains(meta, `"leader_task_conversation_id":`+strconv.FormatInt(workerConv.ID, 10)) || !strings.Contains(meta, `"leader_request_id":"report-request"`) || !strings.Contains(meta, `"leader_stage":"done"`) {
+	if count != 3 || !strings.Contains(content, "小X") || !strings.Contains(content, "任务 #"+strconv.FormatInt(taskID, 10)) || !strings.Contains(content, "做任务") || !strings.Contains(content, "已完成") || !strings.Contains(content, "完成时间") || !strings.Contains(content, "暂无可核验结果") {
+		t.Fatalf("report count=%d content=%q meta=%q", count, content, meta)
+	}
+	for _, field := range []string{
+		`"sender_type":"platform"`,
+		`"message_type":"worker_result"`,
+		`"platform_event":"worker_task_terminal"`,
+		`"related_task_id":` + strconv.FormatInt(taskID, 10),
+		`"worker_id":` + strconv.FormatInt(worker, 10),
+		`"worker_name":"小X"`,
+		`"task_status":"done"`,
+		`"task_title":"做任务"`,
+		`"leader_task_conversation_id":` + strconv.FormatInt(workerConv.ID, 10),
+		`"leader_request_id":"report-request"`,
+		`"leader_stage":"done"`,
+		`"completed_at":`,
+	} {
+		if !strings.Contains(meta, field) {
+			t.Fatalf("terminal meta lacks %s: %s", field, meta)
+		}
+	}
+	stages, err := st.ListLeaderVisibleStages(ctx, leaderConv.ID, request.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskStage := "task_" + strconv.FormatInt(taskID, 10)
+	if len(stages) != 3 || stages[2].Stage != taskStage || stages[2].Content != content {
+		t.Fatalf("terminal stages=%+v want=%s", stages, taskStage)
+	}
+	if count != 3 {
 		t.Fatalf("report count=%d content=%q meta=%q", count, content, meta)
 	}
 }
@@ -218,7 +247,7 @@ func TestLeaderDispatchAuditSnapshotAndCompletedEvidence(t *testing.T) {
 	}
 }
 
-func TestLeaderTerminalReportSummarizesActualOutputWithin100Runes(t *testing.T) {
+func TestLeaderTerminalReportIncludesTraceableWorkerSummary(t *testing.T) {
 	ctx := context.Background()
 	st, err := NewWithDriver(DriverSQLite, filepath.Join(t.TempDir(), "summary.db"))
 	if err != nil {
@@ -239,7 +268,8 @@ func TestLeaderTerminalReportSummarizesActualOutputWithin100Runes(t *testing.T) 
 	if _, err := st.ClaimQueuedAgentTask(ctx, worker); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.InsertMessage(ctx, &Message{ConversationID: wc.ID, Role: "assistant", Status: "ok", Content: "已修复登录状态保持并补上测试。" + strings.Repeat("继续", 80)}); err != nil {
+	resultMessageID, err := st.InsertMessage(ctx, &Message{ConversationID: wc.ID, Role: "assistant", Status: "ok", Content: "已修复登录状态保持并补上测试。" + strings.Repeat("继续", 80)})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if done, err := st.CompleteAgentTaskRunning(ctx, id, TaskDone, ""); err != nil || !done {
@@ -248,12 +278,22 @@ func TestLeaderTerminalReportSummarizesActualOutputWithin100Runes(t *testing.T) 
 	if reported, err := st.ReportLeaderTaskTerminal(ctx, id); err != nil || !reported {
 		t.Fatalf("report=%v err=%v", reported, err)
 	}
-	var summary string
-	if err := st.SQLDB().QueryRowContext(ctx, `SELECT content FROM messages WHERE conversation_id=? AND role='assistant'`, lc.ID).Scan(&summary); err != nil {
+	var summary, meta string
+	if err := st.SQLDB().QueryRowContext(ctx, `SELECT content,meta_json FROM messages WHERE conversation_id=? AND role='assistant'`, lc.ID).Scan(&summary, &meta); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(summary, "登录状态保持") || len([]rune(summary)) > 100 {
-		t.Fatalf("summary=%q", summary)
+	if !strings.Contains(summary, "小X") || !strings.Contains(summary, "帮我修复登录") || !strings.Contains(summary, "登录状态保持") || !strings.Contains(summary, "完成时间") || len([]rune(summary)) > 220 {
+		t.Fatalf("summary=%q meta=%s", summary, meta)
+	}
+	for _, field := range []string{
+		`"sender_type":"platform"`,
+		`"message_type":"worker_result"`,
+		`"result_reference":`,
+		`"message_id":` + strconv.FormatInt(resultMessageID, 10),
+	} {
+		if !strings.Contains(meta, field) {
+			t.Fatalf("summary meta lacks %s: %s", field, meta)
+		}
 	}
 }
 
@@ -336,12 +376,17 @@ func TestLeaderTerminalFailureReportWithoutReason(t *testing.T) {
 	if reported, err := st.ReportLeaderTaskTerminal(ctx, taskID); err != nil || !reported {
 		t.Fatalf("report=%v err=%v", reported, err)
 	}
-	var content string
-	if err := st.SQLDB().QueryRowContext(ctx, `SELECT content FROM messages WHERE conversation_id=? AND role='assistant'`, leaderConv.ID).Scan(&content); err != nil {
+	var content, meta string
+	if err := st.SQLDB().QueryRowContext(ctx, `SELECT content,meta_json FROM messages WHERE conversation_id=? AND role='assistant'`, leaderConv.ID).Scan(&content, &meta); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(content, "未记录具体原因") || strings.Contains(content, "失败：。") {
-		t.Fatalf("unhelpful failure receipt: %q", content)
+	if !strings.Contains(content, "小X") || !strings.Contains(content, "做任务") || !strings.Contains(content, "执行失败") || !strings.Contains(content, "未记录具体原因") || !strings.Contains(content, "完成时间") || strings.Contains(content, "失败：。") {
+		t.Fatalf("unhelpful failure receipt: %q meta=%s", content, meta)
+	}
+	for _, field := range []string{`"sender_type":"platform"`, `"message_type":"worker_error"`, `"task_status":"failed"`} {
+		if !strings.Contains(meta, field) {
+			t.Fatalf("failure meta lacks %s: %s", field, meta)
+		}
 	}
 }
 

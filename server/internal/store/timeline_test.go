@@ -98,3 +98,22 @@ func TestProcessCommandsPageLoadsLatestFiftyThenOlder(t *testing.T) {
 		t.Fatalf("older len=%d hasMore=%v first=%d", len(older), hasMore, older[0].ID)
 	}
 }
+
+// Leader 回执插入时不写 workspace_path / reply_ms，空值不能让整页时间线失败。
+func TestTimelinePageKeepsMessagesWithNullWorkspacePath(t *testing.T) {
+	st, ctx, convID := newTimelineTestStore(t)
+	insertTimelineMessage(t, st, ctx, convID, "user", "查一下进度")
+	if _, err := st.SQLDB().ExecContext(ctx, `INSERT INTO messages (conversation_id,role,content,status,exclude_from_context) VALUES (?,'assistant','任务已入队','ok',1)`, convID); err != nil {
+		t.Fatalf("insert null workspace message: %v", err)
+	}
+	items, total, _, err := st.TimelinePage(ctx, convID, 0, 20)
+	if err != nil {
+		t.Fatalf("timeline: %v", err)
+	}
+	if total != 2 || len(items) != 2 {
+		t.Fatalf("total=%d len=%d", total, len(items))
+	}
+	if items[1].Content != "任务已入队" || items[1].WorkspacePath != "" || items[1].ReplyMs != 0 {
+		t.Fatalf("message=%+v", items[1])
+	}
+}

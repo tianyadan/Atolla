@@ -264,6 +264,7 @@ func (s *Service) InterruptPreferAgentTask(ctx context.Context, agentID int64, q
 		}
 		if completed {
 			s.writeBackGitHubIdeaTask(running.ID, store.TaskCancelled, "interrupted by user")
+			s.reportLeaderTaskTerminal(ctx, running.ID)
 		}
 	}
 	// 停引擎；不 hold，便于后续仍可续跑用户此前主动入队的项。
@@ -299,10 +300,7 @@ func (s *Service) FinishAgentTaskAndPeekNext(ctx context.Context, agentID, taskI
 		}
 		// GitHub Idea 任务在统一终态点回写 Markdown；非插件任务没有绑定，会被快速忽略。
 		s.writeBackGitHubIdeaTask(taskID, status, errText)
-		if _, err := s.Store.ReportLeaderTaskTerminal(ctx, taskID); err != nil {
-			// 队列已终结，不回滚执行结果；启动修复会补发尚未提交的回执。
-			log.Printf("leader task terminal report task=%d: %v", taskID, err)
-		}
+		s.reportLeaderTaskTerminal(ctx, taskID)
 	}
 	// 注意：taskID==0 时禁止 Complete「当前 running」——打断直发后紧急任务已是 running，误收尾会毁掉它
 
@@ -387,7 +385,19 @@ func (s *Service) CancelAgentTaskQueueItem(ctx context.Context, agentID, taskID 
 		return fmt.Errorf("task not cancellable")
 	}
 	s.writeBackGitHubIdeaTask(taskID, store.TaskCancelled, "cancelled by user")
+	s.reportLeaderTaskTerminal(ctx, taskID)
 	return nil
+}
+
+// reportLeaderTaskTerminal 只负责尽力提交平台回执；任务终态不能因通知失败而回滚。
+// reported_at 与消息同事务提交，重复入口和启动补偿都不会产生第二条通知。
+func (s *Service) reportLeaderTaskTerminal(ctx context.Context, taskID int64) {
+	if taskID <= 0 {
+		return
+	}
+	if _, err := s.Store.ReportLeaderTaskTerminal(context.WithoutCancel(ctx), taskID); err != nil {
+		log.Printf("leader task terminal report task=%d: %v", taskID, err)
+	}
 }
 
 // PrioritizeAgentTaskNext 只改变下一项执行顺序，绝不打断当前任务。
@@ -591,6 +601,7 @@ func (s *Service) StopManagedAndHoldQueue(agentID int64) bool {
 	if cur, _ := s.Store.GetRunningAgentTask(ctx, agentID); cur != nil {
 		if completed, _ := s.Store.CompleteAgentTaskRunning(ctx, cur.ID, store.TaskCancelled, "stopped by user"); completed {
 			s.writeBackGitHubIdeaTask(cur.ID, store.TaskCancelled, "stopped by user")
+			s.reportLeaderTaskTerminal(ctx, cur.ID)
 		}
 	}
 	unlock()

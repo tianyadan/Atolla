@@ -67,6 +67,21 @@ func TestLeaderHTTPMockCLIProcess(t *testing.T) {
 		return response.Result.Content[0].Text, response.Result.IsError
 	}
 	fmt.Println(`{"type":"thread.started","thread_id":"http-e2e-thread"}`)
+	if scenario == "multi_message" {
+		target, _ := strconv.ParseInt(os.Getenv("ATOLLA_HTTP_E2E_TARGET"), 10, 64)
+		if text, bad := call("send_user_message", map[string]any{"content": "我先核对可用数字人。", "message_type": "progress"}); bad || !strings.Contains(text, "sent") {
+			fmt.Fprintln(os.Stderr, "first message rejected:", text)
+			os.Exit(2)
+		}
+		if text, bad := call("send_user_message", map[string]any{"content": "任务正在后台执行。", "message_type": "notification", "related_task_id": target}); bad || !strings.Contains(text, "sent") {
+			fmt.Fprintln(os.Stderr, "second message rejected:", text)
+			os.Exit(2)
+		}
+		message, _ := json.Marshal(map[string]any{"type": "item.completed", "item": map[string]string{"type": "agent_message", "text": "我会继续跟进执行结果。"}})
+		fmt.Println(string(message))
+		fmt.Println(`{"type":"turn.completed"}`)
+		return
+	}
 	if text, bad := call("reply_user", map[string]any{"text": "我先核对一下。"}); bad || !strings.Contains(text, "replied") {
 		fmt.Fprintln(os.Stderr, "reply rejected:", text)
 		os.Exit(2)
@@ -219,7 +234,7 @@ func TestLeaderAskSSEAndPersistedResult(t *testing.T) {
 
 func TestLeaderHTTPToolConversations(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, scenario := range []string{"query", "dispatch", "dispatch_error", "force_reject", "force_approve", "force_expired"} {
+	for _, scenario := range []string{"multi_message", "query", "dispatch", "dispatch_error", "force_reject", "force_approve", "force_expired"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			dir := t.TempDir()
@@ -238,7 +253,7 @@ func TestLeaderHTTPToolConversations(t *testing.T) {
 				t.Fatal(err)
 			}
 			var running, target int64
-			if scenario == "query" {
+			if scenario == "multi_message" {
 				target, err = st.InsertAgentTaskQueue(ctx, store.AgentTaskQueueItem{AgentID: worker, Status: store.TaskQueued, Question: "近期任务", Position: 1})
 			} else if strings.HasPrefix(scenario, "force") {
 				running, err = st.InsertAgentTaskQueue(ctx, store.AgentTaskQueueItem{AgentID: worker, Status: store.TaskRunning, Question: "当前任务", Position: 1})
@@ -269,6 +284,31 @@ func TestLeaderHTTPToolConversations(t *testing.T) {
 			if err := st.SetLeaderAgentID(ctx, 0, leader); err != nil {
 				t.Fatal(err)
 			}
+			if scenario == "query" {
+				leaderConversation, err := st.CreateAndActivateAgentConversation(ctx, leader, "Leader query")
+				if err != nil {
+					t.Fatal(err)
+				}
+				action := store.LeaderActionRequest{
+					ID:             "http-e2e-query-dispatch",
+					MessageID:      9001,
+					ConversationID: leaderConversation.ID,
+					LeaderID:       leader,
+					Actor:          "admin",
+					Action:         "dispatch_task",
+					Payload:        "{}",
+					Summary:        "派发查询样本",
+					ExpiresAt:      time.Now().Add(time.Minute),
+				}
+				target, err = st.CreateLeaderDispatch(ctx, action, worker, 0, "近期任务", "Java Agent")
+				if err != nil {
+					t.Fatal(err)
+				}
+				script = fmt.Sprintf("#!/bin/sh\nATOLLA_HTTP_E2E_SCENARIO=query ATOLLA_HTTP_E2E_WORKER=%d ATOLLA_HTTP_E2E_TARGET=%d exec %s -test.run=^TestLeaderHTTPMockCLIProcess$ -- \"$@\"\n", worker, target, strconv.Quote(exe))
+				if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if scenario == "dispatch_error" {
 				// 让模型选择 Leader 本人作为目标，平台必须拒绝且不能产生业务任务。
 				script = fmt.Sprintf("#!/bin/sh\nATOLLA_HTTP_E2E_SCENARIO=dispatch_error ATOLLA_HTTP_E2E_WORKER=%d exec %s -test.run=^TestLeaderHTTPMockCLIProcess$ -- \"$@\"\n", leader, strconv.Quote(exe))
@@ -295,6 +335,9 @@ func TestLeaderHTTPToolConversations(t *testing.T) {
 				return w
 			}
 			question := "帮我查一下最近的任务。"
+			if kind == "multi_message" {
+				question = "请用多条消息向我说明你的工作方式"
+			}
 			if kind == "dispatch" || kind == "dispatch_error" {
 				question = "帮我安排一个 Java Agent 检查登录模块"
 			}
@@ -340,8 +383,15 @@ func TestLeaderHTTPToolConversations(t *testing.T) {
 					}{ev.MessageID, ev.Stage, ev.Content})
 				}
 			}
-			if len(types) < 4 || types[0] != "leader_pending" || types[1] != "leader_fast" || types[len(types)-1] != "done" {
+			if len(types) < 4 || types[0] != "leader_pending" || types[len(types)-1] != "done" {
 				t.Fatalf("SSE order=%v body=%s", types, w.Body.String())
+			}
+			if kind == "multi_message" {
+				if strings.Join(types, ",") != "leader_pending,leader_message,leader_message,leader_message,done" {
+					t.Fatalf("multi-message SSE order=%v body=%s", types, w.Body.String())
+				}
+			} else if types[1] != "leader_fast" {
+				t.Fatalf("first persisted reply=%v", types)
 			}
 			seenContent := map[string]bool{}
 			for i, message := range messages {
@@ -354,7 +404,11 @@ func TestLeaderHTTPToolConversations(t *testing.T) {
 				seenContent[message.Content] = true
 			}
 			wantStage := map[string]string{"query": "done", "dispatch": "queued", "dispatch_error": "failed", "force_reject": "needs_confirmation", "force_approve": "needs_confirmation", "force_expired": "needs_confirmation"}[scenario]
-			if len(messages) < 2 || messages[1].Stage != wantStage {
+			if kind == "multi_message" {
+				if len(messages) != 3 || !strings.HasPrefix(messages[0].Stage, "msg_") || !strings.HasPrefix(messages[1].Stage, "msg_") || messages[2].Stage != "done" {
+					t.Fatalf("multi-message bubbles=%+v", messages)
+				}
+			} else if len(messages) < 2 || messages[1].Stage != wantStage {
 				t.Fatalf("bubble stages=%+v want=%s", messages, wantStage)
 			}
 			deadline := time.Now().Add(10 * time.Second)
@@ -390,6 +444,9 @@ func TestLeaderHTTPToolConversations(t *testing.T) {
 			}
 			rows.Close()
 			expected := "reply_user,task_status"
+			if kind == "multi_message" {
+				expected = "send_user_message,send_user_message"
+			}
 			if kind == "dispatch" || kind == "dispatch_error" {
 				expected = "reply_user,dispatch_task"
 			}
@@ -403,7 +460,16 @@ func TestLeaderHTTPToolConversations(t *testing.T) {
 			if progress.Code != http.StatusOK || !strings.Contains(progress.Body.String(), `"request_status":"`+wantState+`"`) {
 				t.Fatalf("progress=%d %s", progress.Code, progress.Body.String())
 			}
-			if kind == "query" {
+			if kind == "multi_message" {
+				leaderAgent, getErr := st.GetManagedAgent(ctx, leader)
+				if getErr != nil || leaderAgent == nil {
+					t.Fatalf("leader=%+v err=%v", leaderAgent, getErr)
+				}
+				items, _, _, err := st.MessagesPage(ctx, leaderAgent.ConversationID, 0, 20)
+				if err != nil || len(items) < 4 {
+					t.Fatalf("persisted messages=%d err=%v", len(items), err)
+				}
+			} else if kind == "query" {
 				item, err := st.GetAgentTaskQueueItem(ctx, target)
 				if err != nil || item == nil || item.Status != store.TaskQueued {
 					t.Fatalf("query mutated task=%+v %v", item, err)
@@ -448,6 +514,56 @@ func TestLeaderHTTPToolConversations(t *testing.T) {
 				var receipt string
 				if err := st.SQLDB().QueryRowContext(ctx, `SELECT m.content FROM leader_chat_stages s JOIN messages m ON m.id=s.message_id WHERE s.request_id=? AND s.stage='queued'`, requestID).Scan(&receipt); err != nil || !strings.Contains(receipt, fmt.Sprintf("#%d", taskID)) {
 					t.Fatalf("dispatch receipt=%q task=%d err=%v", receipt, taskID, err)
+				}
+				claimed, err := st.GetAgentTaskQueueItem(ctx, taskID)
+				if err != nil || claimed == nil || claimed.ID != taskID || claimed.Status != store.TaskRunning {
+					t.Fatalf("dispatched task=%+v err=%v", claimed, err)
+				}
+				if started, err := st.BeginAgentTaskExecution(ctx, taskID); err != nil || !started {
+					t.Fatalf("start=%v err=%v", started, err)
+				}
+				userMessageID, err := st.InsertMessage(ctx, &store.Message{ConversationID: claimed.ConversationID, Role: "user", Status: "ok", Content: claimed.Question})
+				if err != nil {
+					t.Fatal(err)
+				}
+				taskLogID, err := st.BeginAgentAskLog(ctx, worker, claimed.ConversationID, userMessageID, store.AgentAskSourceAdmin, "codex", taskID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.InsertMessage(ctx, &store.Message{ConversationID: claimed.ConversationID, Role: "assistant", Status: "ok", Content: "发现登录模块存在两个状态同步问题。"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.FinishAgentAskLog(ctx, taskLogID, 0, 0, 0, 1, store.AgentAskStatusCompleted, "", ""); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := svc.FinishAgentTaskAndPeekNext(ctx, worker, taskID, true, ""); err != nil {
+					t.Fatal(err)
+				}
+				// 原 Leader SSE 已结束；平台通知仍须从历史接口恢复，且不能启动第二次 Leader CLI。
+				history := request(http.MethodGet, fmt.Sprintf("/api/admin/agents/%d/messages?limit=50", leader), "", token)
+				if history.Code != http.StatusOK {
+					t.Fatalf("history=%d %s", history.Code, history.Body.String())
+				}
+				var page struct {
+					Items []store.Message `json:"items"`
+				}
+				if err := json.Unmarshal(history.Body.Bytes(), &page); err != nil {
+					t.Fatal(err)
+				}
+				terminalCount := 0
+				for _, message := range page.Items {
+					if strings.Contains(message.MetaJSON, `"platform_event":"worker_task_terminal"`) {
+						terminalCount++
+						if !strings.Contains(message.Content, "Java Agent") || !strings.Contains(message.Content, "检查登录模块") || !strings.Contains(message.Content, "两个状态同步问题") {
+							t.Fatalf("terminal message=%+v", message)
+						}
+					}
+				}
+				if terminalCount != 1 {
+					t.Fatalf("terminal messages=%d page=%+v", terminalCount, page.Items)
+				}
+				if reported, err := st.ReportLeaderTaskTerminal(ctx, taskID); err != nil || reported {
+					t.Fatalf("duplicate report=%v err=%v", reported, err)
 				}
 			} else {
 				leaderAgent, err := st.GetManagedAgent(ctx, leader)

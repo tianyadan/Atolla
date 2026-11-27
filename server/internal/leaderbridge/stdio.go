@@ -29,12 +29,16 @@ func schema(props map[string]any, required ...string) map[string]any {
 }
 
 var Tools = []Tool{
-	{"reply_user", "先自然简短回应本轮用户；不得宣称尚未发生的操作。", schema(map[string]any{"text": map[string]any{"type": "string"}}, "text")},
+	{"send_user_message", "向当前用户会话发送一条已持久化消息；一轮可多次调用。仅发送真实进度、结果或通知，不得宣称尚未发生的操作。", schema(map[string]any{
+		"content":         map[string]any{"type": "string"},
+		"message_type":    map[string]any{"type": "string", "enum": []string{"progress", "result", "notification"}},
+		"related_task_id": map[string]any{"type": "integer"},
+	}, "content", "message_type")},
 	{"tool_details", "按需获取一个平台动作的参数与边界。", schema(map[string]any{"name": map[string]any{"type": "string"}}, "name")},
-	{"task_status", "查询任务真实状态；省略编号时列出近期任务。", schema(map[string]any{"task_id": map[string]any{"type": "integer"}})},
+	{"task_status", "查询任务真实状态；指定 task_id 时按需返回 Worker 完整结果，并明确成功、失败、取消、暂停及大型结果截断；省略编号时列出近期任务。", schema(map[string]any{"task_id": map[string]any{"type": "integer"}})},
 	{"estimate_duration", "根据岗位和任务估算执行分钟数。", schema(map[string]any{"task": map[string]any{"type": "string"}, "role": map[string]any{"type": "string"}, "project": map[string]any{"type": "string"}}, "task")},
 	{"dispatch_task", "派发给 Atolla 平台数字员工。agent_id=0 表示平台自动匹配；指定员工须先用 agent_info 查询真实 ID。direction 仅在用户原话明确前端/后端时填写 frontend/backend，不得编造；未提供则省略。", schema(map[string]any{"task": map[string]any{"type": "string"}, "agent_id": map[string]any{"type": "integer"}, "project": map[string]any{"type": "string"}, "direction": map[string]any{"type": "string"}, "path": map[string]any{"type": "string"}}, "task")},
-	{"queue_action", "查询、调整、打断或清理队列；敏感操作须确认。", schema(map[string]any{"action": map[string]any{"type": "string"}, "agent_id": map[string]any{"type": "integer"}, "task_id": map[string]any{"type": "integer"}}, "action")},
+	{"queue_action", "查询队列时可省略 agent_id 获取全局活跃任务；指定数字人须使用 agent_info 返回的真实 ID。调整、打断或清理队列须确认。", schema(map[string]any{"action": map[string]any{"type": "string"}, "agent_id": map[string]any{"type": "integer"}, "task_id": map[string]any{"type": "integer"}}, "action")},
 	{"agent_info", "读取数字人的岗位、目录和可用状态。", schema(map[string]any{"agent_id": map[string]any{"type": "integer"}})},
 	{"agent_manage", "创建、删除数字人或改提示词；删除须确认。", schema(map[string]any{"action": map[string]any{"type": "string"}, "agent_id": map[string]any{"type": "integer"}, "name": map[string]any{"type": "string"}, "role": map[string]any{"type": "string"}, "engine": map[string]any{"type": "string"}, "prompt": map[string]any{"type": "string"}}, "action")},
 }
@@ -118,6 +122,10 @@ func content(text string, bad bool) map[string]any {
 }
 
 func KnownTool(name string) bool {
+	// 旧 thread 可能仍记得 reply_user；仅保留服务端兼容入口，不再向新回合公开。
+	if name == "reply_user" {
+		return true
+	}
 	for _, t := range Tools {
 		if t.Name == name {
 			return true

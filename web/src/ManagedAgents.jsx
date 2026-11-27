@@ -391,7 +391,7 @@ function DigitalEmployeeEmptyMark() {
  */
 export default function ManagedAgentsPanel({
   authHeaders, onUnauthorized, active = true, onOpenWorkflowRun, onOpenGroupChat,
-  focusAgentId = 0, onFocusConsumed, focusApprovalRequestId = '', onApprovalFocusConsumed,
+  focusAgentId = 0, focusEpoch = 0, onFocusConsumed, focusApprovalRequestId = '', onApprovalFocusConsumed,
   leaderAgentId = 0,
   openHire = false, onHireConsumed, openSettings = false,
   conversationRefreshKey = 0, onAgentHired,
@@ -1065,7 +1065,7 @@ export default function ManagedAgentsPanel({
     }
     onFocusConsumed?.()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusAgentId, openSettings])
+  }, [focusAgentId, focusEpoch, openSettings])
 
   // 灵动岛审批深链：主动拉取 pending 并把指定命令提到首位（不依赖内存里是否还有旧队列）
   useEffect(() => {

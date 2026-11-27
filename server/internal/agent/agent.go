@@ -444,7 +444,7 @@ func appendRestrictedClaudeArgs(ctx context.Context, args []string) []string {
 		// 空内建工具集且不加载工作区 MCP；不能仅依赖提示词来禁止终端执行。
 		args = append(args, "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "")
 		if MCPRuntimeFromContext(ctx).LeaderTools {
-			args = append(args, "--allowedTools", "mcp__atolla_leader__reply_user,mcp__atolla_leader__tool_details,mcp__atolla_leader__task_status,mcp__atolla_leader__estimate_duration,mcp__atolla_leader__dispatch_task,mcp__atolla_leader__queue_action,mcp__atolla_leader__agent_info,mcp__atolla_leader__agent_manage")
+			args = append(args, "--allowedTools", "mcp__atolla_leader__send_user_message,mcp__atolla_leader__tool_details,mcp__atolla_leader__task_status,mcp__atolla_leader__estimate_duration,mcp__atolla_leader__dispatch_task,mcp__atolla_leader__queue_action,mcp__atolla_leader__agent_info,mcp__atolla_leader__agent_manage")
 		}
 		return args
 	}

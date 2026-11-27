@@ -721,7 +721,7 @@ func (s *Store) UpdateMessageMeta(ctx context.Context, id int64, metaJSON string
 // Messages 返回某会话的全部消息(按创建顺序)。
 func (s *Store) Messages(ctx context.Context, conversationID int64) ([]Message, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, conversation_id, role, content, status, workspace_path, reply_ms,
+		`SELECT id, conversation_id, role, content, status, IFNULL(workspace_path,''), IFNULL(reply_ms,0),
 		        IFNULL(exclude_from_context,0), IFNULL(CAST(meta_json AS CHAR), ''), created_at
 		 FROM messages WHERE conversation_id = ? ORDER BY id`, conversationID)
 	if err != nil {
@@ -778,13 +778,13 @@ func (s *Store) MessagesPage(ctx context.Context, conversationID, beforeID int64
 	var rows *sql.Rows
 	if beforeID > 0 {
 		rows, err = s.db.QueryContext(ctx,
-			`SELECT id, conversation_id, role, content, status, workspace_path, reply_ms,
+			`SELECT id, conversation_id, role, content, status, IFNULL(workspace_path,''), IFNULL(reply_ms,0),
 			        IFNULL(exclude_from_context,0), IFNULL(CAST(meta_json AS CHAR), ''), created_at
 			 FROM messages WHERE conversation_id=? AND id < ?
 			 ORDER BY id DESC LIMIT ?`, conversationID, beforeID, limit)
 	} else {
 		rows, err = s.db.QueryContext(ctx,
-			`SELECT id, conversation_id, role, content, status, workspace_path, reply_ms,
+			`SELECT id, conversation_id, role, content, status, IFNULL(workspace_path,''), IFNULL(reply_ms,0),
 			        IFNULL(exclude_from_context,0), IFNULL(CAST(meta_json AS CHAR), ''), created_at
 			 FROM messages WHERE conversation_id=?
 			 ORDER BY id DESC LIMIT ?`, conversationID, limit)

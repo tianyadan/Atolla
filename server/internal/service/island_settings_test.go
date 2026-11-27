@@ -67,3 +67,36 @@ func TestPickIslandAsset(t *testing.T) {
 		t.Fatalf("%v %v", ok, a)
 	}
 }
+
+func TestPickIslandReleaseUsesNewestMatchingReleaseRegardlessOfLegacyTagPrefix(t *testing.T) {
+	s := &Service{}
+	releases := []githubRelease{
+		{
+			TagName: "island-macos-v0.7.0",
+			HTMLURL: "https://example.com/new",
+			Assets: []githubReleaseAsset{{
+				Name:               "AtollaIsland-macos-arm64-20261127-b40863c.zip",
+				BrowserDownloadURL: "https://example.com/new.zip",
+			}},
+		},
+		{
+			TagName: "atolla-island-20261026-layout",
+			HTMLURL: "https://example.com/old",
+			Assets: []githubReleaseAsset{{
+				Name:               "AtollaIsland-macos-arm64-20261026-layout.zip",
+				BrowserDownloadURL: "https://example.com/old.zip",
+			}},
+		},
+	}
+
+	got, err := s.pickIslandReleaseFromList(
+		func() ([]githubRelease, error) { return releases, nil },
+		"AtollaIsland-macos-arm64-",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TagName != "island-macos-v0.7.0" {
+		t.Fatalf("got %q, want newest matching release", got.TagName)
+	}
+}
