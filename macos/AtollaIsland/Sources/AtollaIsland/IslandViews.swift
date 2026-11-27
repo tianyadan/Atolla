@@ -21,12 +21,28 @@ enum IslandMetrics {
 
   static var badgeSideExtra: CGFloat { badgeGap + badgeSize }
 
+  // 未接入：外形由 IslandMorphDriver 的 DisplayLink 驱动，勿打开 SwiftUI 隐式弹簧。
   static var openAnimation: Animation {
     .spring(response: 0.40, dampingFraction: 0.82, blendDuration: 0)
   }
 
   static var closeAnimation: Animation {
     .spring(response: 0.36, dampingFraction: 0.90, blendDuration: 0)
+  }
+
+  /// 主岛外形宽度：仅收起/并入锁在刘海宽；展开与收起全程跟 morph，避免中途切公式跳变。
+  static func shapeWidth(morph: IslandMorphDriver, collapsedW: CGFloat) -> CGFloat {
+    let stretch = (morph.phase == .merging || morph.phase == .collapsed) ? morph.mainRightStretch : 0
+    let base = (morph.phase == .collapsed || morph.phase == .merging) ? collapsedW : morph.width
+    return base + stretch
+  }
+
+  /// 窗口取「角标布局」与当前外形的较大值，展开开始时不会先从角标宽收到刘海宽再张开。
+  static func panelSize(morph: IslandMorphDriver, collapsedW: CGFloat) -> CGSize {
+    let stretch = morph.phase == .merging ? morph.mainRightStretch : 0
+    let chrome = collapsedW + 2 * badgeSideExtra + stretch
+    let shape = shapeWidth(morph: morph, collapsedW: collapsedW)
+    return CGSize(width: max(chrome, shape), height: max(morph.height, badgeSize))
   }
 }
 
@@ -94,41 +110,25 @@ struct IslandRootView: View {
     eventCount > 0 && morph.secondaryInLayout && morph.contentProgress < 0.35
   }
 
-  /// 收起态（含 merge）：统一用「有活动」布局，主岛宽固定为刘海宽，不再因无角标换成另一种宽度
-  private var useCollapsedChromeLayout: Bool {
-    morph.phase == .collapsed || morph.phase == .merging || morph.contentProgress < 0.35
-  }
-
-  /// 主岛绘制宽度：收起态始终 = 刘海宽（与有活动时相同）；展开跟 morph
+  /// 主岛绘制宽度：收起/并入锁刘海宽；展开与收起全程跟随 morph。
   private var shapeWidth: CGFloat {
-    let stretch = (morph.phase == .merging || morph.phase == .collapsed) ? morph.mainRightStretch : 0
-    let base = useCollapsedChromeLayout ? collapsedW : morph.width
-    return base + stretch
+    IslandMetrics.shapeWidth(morph: morph, collapsedW: collapsedW)
   }
 
   private var panelWidth: CGFloat {
-    if useCollapsedChromeLayout {
-      // 与有活动时同一套：刘海 + 左右角标位（无活动时右侧留空，不放大主岛）
-      return collapsedW + 2 * IslandMetrics.badgeSideExtra + (morph.phase == .merging ? morph.mainRightStretch : 0)
-    }
-    return max(morph.width, collapsedW)
+    IslandMetrics.panelSize(morph: morph, collapsedW: collapsedW).width
   }
 
   private var panelHeight: CGFloat {
-    max(morph.height, useCollapsedChromeLayout ? IslandMetrics.badgeSize : morph.height)
+    IslandMetrics.panelSize(morph: morph, collapsedW: collapsedW).height
   }
 
   private var layoutWidthScale: CGFloat { max(0.1, layoutEditor.layout.widthScale) }
   private var layoutHeightScale: CGFloat { max(0.1, layoutEditor.layout.heightScale) }
 
-  /// 主岛左缘：收起态始终与有活动时相同（左侧角标位留白）；stretch 溢出时钳制
+  /// 主岛水平居中；收起态等价于左侧角标留白。
   private var mainLeadingX: CGFloat {
-    if useCollapsedChromeLayout {
-      let ideal = IslandMetrics.badgeSideExtra
-      let maxLeading = max(0, panelWidth - shapeWidth)
-      return min(ideal, maxLeading)
-    }
-    return max(0, (panelWidth - shapeWidth) / 2)
+    max(0, (panelWidth - shapeWidth) / 2)
   }
 
   /// 副岛静止中心 X（面板坐标）
@@ -253,7 +253,7 @@ struct IslandRootView: View {
 
   /// 主岛右缘与副岛之间的液态桥（Capsule 几何连接）
   private var mergeBridge: some View {
-    let mainRight = mainLeadingX + morph.width + morph.mainRightStretch
+    let mainRight = mainLeadingX + shapeWidth
     let secR = IslandMetrics.badgeSize * morph.secondaryScale / 2
     let secLeft = secondaryCenterX - secR
     let gap = max(0, secLeft - mainRight)
@@ -350,7 +350,7 @@ struct IslandRootView: View {
                 .contentShape(Rectangle())
               }
               .buttonStyle(IslandPressStyle())
-              .opacity(Double(min(1, max(0, morph.contentProgress * 1.35 - CGFloat(index) * 0.08))))
+              .opacity(Double(min(1, max(0, morph.contentProgress * 1.4 - CGFloat(index) * 0.18))))
             }
             if model.presentation.count > Int(IslandMetrics.maxVisibleRows) {
               Text("还有 \(model.presentation.count - Int(IslandMetrics.maxVisibleRows)) 项")
