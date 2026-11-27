@@ -2,7 +2,7 @@
  * 输入框与发送按钮共用起始高度，保证单行时视觉紧凑且底部不跳动。
  * 多行内容仍可向上扩展，避免牺牲长消息输入体验。
  */
-export const COMPOSER_MIN_HEIGHT = 40
+export const COMPOSER_MIN_HEIGHT = 48
 export const COMPOSER_MAX_HEIGHT = 160
 
 export function clampComposerHeight(height: number): number {

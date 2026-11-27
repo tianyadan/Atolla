@@ -64,10 +64,10 @@ struct AtollaAppShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: AskReceptionistIntent(),
             phrases: [
-                "用 \(.applicationName) 问前台助理",
-                "询问 \(.applicationName) 前台助理",
+                "用 \(.applicationName) 询问数字员工",
+                "询问 \(.applicationName) 数字员工",
             ],
-            shortTitle: "询问前台助理",
+            shortTitle: "询问数字员工",
             systemImageName: "bubble.left.and.bubble.right.fill"
         )
     }

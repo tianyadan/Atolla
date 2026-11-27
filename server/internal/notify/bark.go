@@ -107,7 +107,14 @@ func (n *Notifier) enqueue(card Card, sync bool) error {
 	bin := n.bin
 	args := []string{title, body, icon, group, strings.TrimSpace(card.URL), strings.TrimSpace(card.Sound), strings.TrimSpace(card.Level)}
 	if sync {
-		return n.runner(bin, args...)
+		err := n.runner(bin, args...)
+		if err != nil {
+			// 同步发送失败尚未交付，释放本进程去重键供持久候选重试。
+			n.mu.Lock()
+			delete(n.seen, card.DedupeKey)
+			n.mu.Unlock()
+		}
+		return err
 	}
 	go func() {
 		if err := n.runner(bin, args...); err != nil {

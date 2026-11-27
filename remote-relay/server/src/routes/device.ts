@@ -28,6 +28,14 @@ import {
   upsertPermissionsMirror,
   upsertTasksMirror,
 } from '../mirror.js'
+import {
+  AvatarPackConflictError,
+  AvatarPackUploadError,
+  discardReceivedAvatarPack,
+  installAvatarPackVersion,
+  receiveAvatarPackUpload,
+  tombstoneAvatarPack,
+} from '../avatarPacks.js'
 
 const registerBodySchema = z.object({
   instance_id: z.string().min(1),
@@ -363,6 +371,49 @@ export function createDeviceRouter(
       const ok = revokeDeviceSession(db, sessionId, auth.instanceId)
       if (!ok) {
         res.status(404).json({ error: 'Session not found' })
+        return
+      }
+      res.json({ ok: true })
+    },
+  )
+
+  router.put(
+    '/avatar-packs/:packId/:version',
+    requireInstanceAuth(db, instanceRateLimiter),
+    async (req: Request, res: Response) => {
+      const auth = (req as InstanceAuthedRequest).instanceAuth
+      const packId = routeParam(req.params.packId)
+      const version = Number.parseInt(routeParam(req.params.version), 10)
+      if (!packId || !Number.isInteger(version) || version < 1) {
+        res.status(400).json({ error: 'Invalid avatar pack path' })
+        return
+      }
+      let upload
+      try {
+        upload = await receiveAvatarPackUpload(req)
+        const result = installAvatarPackVersion(db, auth.instanceId, packId, version, upload)
+        res.status(result.idempotent ? 200 : 201).json({ ok: true, idempotent: result.idempotent })
+      } catch (error) {
+        const status = error instanceof AvatarPackConflictError ? 409 : error instanceof AvatarPackUploadError ? 400 : 500
+        res.status(status).json({ error: error instanceof Error ? error.message : 'Avatar pack upload failed' })
+      } finally {
+        if (upload?.tempDir) discardReceivedAvatarPack(upload.tempDir)
+      }
+    },
+  )
+
+  router.delete(
+    '/avatar-packs/:packId',
+    requireInstanceAuth(db, instanceRateLimiter),
+    (req: Request, res: Response) => {
+      const auth = (req as InstanceAuthedRequest).instanceAuth
+      const packId = routeParam(req.params.packId)
+      if (!packId) {
+        res.status(400).json({ error: 'Invalid avatar pack id' })
+        return
+      }
+      if (!tombstoneAvatarPack(db, auth.instanceId, packId)) {
+        res.status(404).json({ error: 'Avatar pack not found' })
         return
       }
       res.json({ ok: true })

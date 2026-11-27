@@ -32,8 +32,8 @@ type AgentRuntime interface {
 	CancelAgentTaskQueue(ctx context.Context, agentID int64, taskID int64) error
 	UpdateAgentTaskQueue(ctx context.Context, agentID int64, taskID int64, question string) error
 	ClearAgentTaskQueueDone(ctx context.Context, agentID int64) error
-	// AskSiriReceptionist synchronously asks the configured Receptionist for App Intents.
-	AskSiriReceptionist(ctx context.Context, question string) (any, error)
+	// AskSiriAgent synchronously asks the configured Siri default agent for App Intents.
+	AskSiriAgent(ctx context.Context, question string) (any, error)
 	// SetAutoReview persists AI auto-review and updates the live Hub for the agent conversation.
 	SetAutoReview(ctx context.Context, agentID int64, enabled bool) error
 	// SetAutoApproveAll persists「命令全部审批通过」.
@@ -66,4 +66,10 @@ type AgentRuntime interface {
 	GetNotifyPrefs(ctx context.Context) (store.NotifyPrefs, error)
 	SendNotifyBarkOTP(ctx context.Context) (expiresInSec int, err error)
 	ConfirmNotifyBarkOTP(ctx context.Context, code string) error
+
+	// 外部 Agent CLI 完成 Hook：检测、启停与修复均在 Mac 本机执行。
+	ListCLIHooks(ctx context.Context) ([]store.CLIHookAdapter, error)
+	DetectCLIHooks(ctx context.Context) ([]store.CLIHookAdapter, error)
+	SetCLIHookEnabled(ctx context.Context, provider string, enabled bool) (*store.CLIHookAdapter, error)
+	RepairCLIHook(ctx context.Context, provider string) (*store.CLIHookAdapter, error)
 }

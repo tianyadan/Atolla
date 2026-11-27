@@ -7,18 +7,19 @@ import { getAgentSession, subscribeAgentSessions } from './managedAgentSessions.
 import { ModernIcon } from './modernWorkspaceIcons.jsx'
 import DismissAgentModal from './DismissAgentModal.jsx'
 import AgentGroupManager from './AgentGroupManager.jsx'
-import { CURRENT_VERSION } from './changelog.js'
 import {
   conversationDisplayTitle,
   conversationNeedsActivation,
   filterConversationSummaries,
   groupRecentConversations,
   highestAgentState,
+  pickLeaderConversation,
   sortConversationSummaries,
   uniqueLatestAgentConversations,
 } from './modernWorkspaceModel.js'
 import { useLocale } from './i18n/useLocale.js'
 import { POLL_IDLE_MS, createSingleFlight, subscribePageVisible } from './pollScheduler.js'
+import AtollaLaunchScreen from './AtollaLaunchScreen.jsx'
 
 const API = '/api'
 
@@ -32,14 +33,13 @@ function buildMoreGroups(t) {
     ],
     [
       { id: 'audit-agents', label: t('nav.auditAgents'), icon: 'document' },
+	  { id: 'audit-leader', label: t('nav.auditLeader'), icon: 'document' },
       { id: 'legacy-memories', label: t('nav.legacyMemories'), icon: 'clock' },
       { id: 'remote-relay', label: t('nav.remoteRelay'), icon: 'monitor' },
-      { id: 'network-allowlist', label: t('nav.networkAllowlist'), icon: 'globe' },
     ],
     [
-      { id: 'app', label: t('nav.app'), icon: 'phone' },
       { id: 'settings', label: t('nav.settings'), icon: 'settings' },
-      { id: 'manual', label: t('nav.manual'), icon: 'book' },
+      { id: 'website', label: t('nav.website'), icon: 'globe', href: 'https://www.atolla.cc' },
     ],
   ]
 }
@@ -49,7 +49,6 @@ export default function ModernWorkspace({
   onUnauthorized,
   onOpenMenu,
   onLogout,
-  onOpenFrontend,
   focusAgentId = 0,
   focusApprovalRequestId = '',
   openSettings = false,
@@ -67,6 +66,8 @@ export default function ModernWorkspace({
   const { t } = useLocale()
   const moreGroups = useMemo(() => buildMoreGroups(t), [t])
   const [conversations, setConversations] = useState([])
+  const [leaderAgent, setLeaderAgent] = useState(null)
+  const [leaderFocus, setLeaderFocus] = useState(false)
   const [folders, setFolders] = useState([])
   const [selected, setSelected] = useState(null)
   const [query, setQuery] = useState('')
@@ -79,8 +80,12 @@ export default function ModernWorkspace({
   const [dismissTarget, setDismissTarget] = useState(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
+  const [leaderOpenKey, setLeaderOpenKey] = useState(0)
   const [error, setError] = useState('')
   const [hoverAgent, setHoverAgent] = useState(null)
+  const [workspaceDataReady, setWorkspaceDataReady] = useState(false)
+  const [agentPanelReady, setAgentPanelReady] = useState(false)
+  const [launchDelayDone, setLaunchDelayDone] = useState(false)
   const [, setAgentSessionVersion] = useState(0)
   const moreMenuRef = useRef(null)
 
@@ -121,6 +126,34 @@ export default function ModernWorkspace({
     return data
   }, [authHeaders, onUnauthorized])
 
+  const loadLeader = useCallback(async () => {
+    try {
+      const [settings, agents] = await Promise.all([
+        request(`${API}/admin/leader-agent`),
+        request(`${API}/admin/agents`),
+      ])
+      const list = Array.isArray(agents) ? agents : (agents.items || [])
+      const agent = list.find((item) => Number(item.id) === Number(settings.agent_id)) || null
+      setLeaderAgent(agent)
+      if (!agent) setLeaderFocus(false)
+    } catch (err) {
+      setError(err.message)
+    }
+  }, [request])
+
+  useEffect(() => {
+    void loadLeader()
+    window.addEventListener('atolla:leader-changed', loadLeader)
+    // 其他窗口更换或解聘 Leader 时，本窗口也要同步顶部固定入口。
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadLeader()
+    }, 24000)
+    return () => {
+      window.removeEventListener('atolla:leader-changed', loadLeader)
+      window.clearInterval(timer)
+    }
+  }, [loadLeader])
+
   const loadConversations = useCallback(async () => {
     try {
       const data = await request(`${API}/admin/agent-conversations`)
@@ -144,9 +177,20 @@ export default function ModernWorkspace({
   }, [request])
 
   useEffect(() => {
-    loadConversations()
-    loadFolders()
+    let cancelled = false
+    Promise.all([loadConversations(), loadFolders()]).finally(() => {
+      if (!cancelled) setWorkspaceDataReady(true)
+    })
+    return () => { cancelled = true }
   }, [loadConversations, loadFolders])
+
+  // 避免高速本机请求只闪一帧；短暂但完整的品牌过渡比业务空状态闪屏更自然。
+  useEffect(() => {
+    const timer = window.setTimeout(() => setLaunchDelayDone(true), 720)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  const workspaceReady = workspaceDataReady && agentPanelReady && launchDelayDone
 
   useEffect(() => {
     if (openHire) setHireGroupOpen(true)
@@ -203,12 +247,13 @@ export default function ModernWorkspace({
   const filtered = useMemo(
     () => sortConversationSummaries(
       filterConversationSummaries(conversations, query).filter((item) => {
+        if (Number(item.agent_id) === Number(leaderAgent?.id)) return false
         if (!groupFilter) return true
         if (groupFilter === '__ungrouped__') return !item.group_name
         return item.group_name === groupFilter
       }),
     ),
-    [conversations, query, groupFilter],
+    [conversations, query, groupFilter, leaderAgent?.id],
   )
   const uniqueAgents = useMemo(() => uniqueLatestAgentConversations(filtered), [filtered])
   const groups = useMemo(
@@ -244,7 +289,31 @@ export default function ModernWorkspace({
     )
   }
 
+  /** 点 Leader 时切到它自己的会话并强制重拉时间线；仅改高亮不会回显历史。 */
+  async function openLeaderChat() {
+    if (!leaderAgent?.id) return
+    setLeaderFocus(true)
+    setDrawerOpen(false)
+    if (!showChat) onOpenMenu?.('agents')
+    const item = pickLeaderConversation(conversations, leaderAgent.id)
+    try {
+      setError('')
+      if (item && conversationNeedsActivation(item)) {
+        await request(`${API}/admin/agents/${leaderAgent.id}/conversations/${item.id}/activate`, { method: 'POST' })
+        setSelected({ ...item, active: true })
+        await loadConversations()
+      } else if (item) {
+        setSelected({ ...item, active: true })
+      }
+    } catch (err) {
+      setError(err.message)
+    }
+    setRefreshKey((value) => value + 1)
+    setLeaderOpenKey((value) => value + 1)
+  }
+
   async function activateConversation(item) {
+    setLeaderFocus(false)
     if (!conversationNeedsActivation(item)) {
       setSelected({ ...item, active: true })
       setRefreshKey((value) => value + 1)
@@ -259,6 +328,26 @@ export default function ModernWorkspace({
       setRefreshKey((value) => value + 1)
       setDrawerOpen(false)
       await loadConversations()
+      if (!showChat) onOpenMenu?.('agents')
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function openLeaderTaskConversation(agentId, conversationId) {
+    if (!agentId || !conversationId || agentId === leaderAgent?.id) return
+    try {
+      setError('')
+      await request(`${API}/admin/agents/${agentId}/conversations/${conversationId}/activate`, { method: 'POST' })
+      const data = await request(`${API}/admin/agent-conversations`)
+      const items = data.items || []
+      setConversations(items)
+      const target = items.find((item) => Number(item.id) === conversationId && Number(item.agent_id) === agentId)
+      if (!target) throw new Error('原对话暂不可见，请从数字人会话列表查找')
+      setSelected({ ...target, active: true })
+      setLeaderFocus(false)
+      setRefreshKey((value) => value + 1)
+      setDrawerOpen(false)
       if (!showChat) onOpenMenu?.('agents')
     } catch (err) {
       setError(err.message)
@@ -280,7 +369,8 @@ export default function ModernWorkspace({
   }
 
   return (
-    <section className={`modern-workspace${sidebarCollapsed ? ' is-collapsed' : ''}${showChat ? '' : ' is-sidebar-only'}`}>
+    <section className={`modern-workspace${sidebarCollapsed ? ' is-collapsed' : ''}${showChat ? '' : ' is-sidebar-only'}${workspaceReady ? ' is-ready' : ' is-booting'}`}>
+      {!workspaceReady && <AtollaLaunchScreen />}
       <button className="modern-drawer-toggle" type="button" onClick={() => setDrawerOpen(true)} aria-label={t('modern.openRecents')}>
         <ModernIcon name="panel" />
       </button>
@@ -311,6 +401,19 @@ export default function ModernWorkspace({
             </button>
           </div>
         </div>
+        {leaderAgent && (
+          <div className={`modern-leader-entry${leaderFocus ? ' is-active' : ''}`}>
+            <button type="button" className="modern-leader-open" onClick={() => { void openLeaderChat() }} title={`与 ${leaderAgent.name} 对话`} aria-label={`与 Leader ${leaderAgent.name} 对话`}>
+              <JellyAvatar color={resolveJellyColor(leaderAgent)} packId={leaderAgent.avatar_pack_id} packVersion={leaderAgent.avatar_pack_version} size={42} state="idle" />
+              {!sidebarCollapsed && <span><strong>{leaderAgent.name}</strong><small>Leader</small></span>}
+            </button>
+            {!sidebarCollapsed && <div className="modern-leader-tools">
+              <button type="button" title="管理分组" aria-label="管理分组" onClick={() => setGroupManagerOpen(true)}><ModernIcon name="folder" size={15} /></button>
+              <button type="button" title="搜索会话" aria-label="搜索会话" onClick={() => document.querySelector('.modern-search input')?.focus()}><ModernIcon name="search" size={15} /></button>
+              <button type="button" title="工作组设置" aria-label="工作组设置" onClick={() => onOpenMenu?.('settings')}><ModernIcon name="settings" size={15} /></button>
+            </div>}
+          </div>
+        )}
         <label className="modern-search">
           <ModernIcon name="search" size={16} />
           <input
@@ -366,7 +469,7 @@ export default function ModernWorkspace({
                         onMouseEnter={(event) => showAgentTooltip(event, item, state)}
                         onMouseLeave={() => setHoverAgent(null)}
                       >
-                        <JellyAvatar color={resolveJellyColor({ id: item.agent_id, jelly_color: item.jelly_color })} size={24} state={jellyState} />
+                        <JellyAvatar color={resolveJellyColor({ id: item.agent_id, jelly_color: item.jelly_color })} packId={item.avatar_pack_id} packVersion={item.avatar_pack_version} size={24} state={jellyState} />
                         <span className={`modern-state state-${state}`} />
                       </span>
                       <span><strong>{conversationDisplayTitle(item)}</strong><small>{item.agent_name} · {item.group_name}</small></span>
@@ -420,52 +523,41 @@ export default function ModernWorkspace({
               role="menu"
               aria-hidden={!moreOpen}
             >
-              <div className="modern-more-group">
-                <button
-                  type="button"
-                  className="modern-more-item"
-                  role="menuitem"
-                  tabIndex={moreOpen ? 0 : -1}
-                  style={{ '--menu-index': 0 }}
-                  onClick={() => {
-                    setMoreOpen(false)
-                    onOpenFrontend?.()
-                  }}
-                >
-                  <ModernIcon name="chat" size={18} />
-                  <span>{t('top.frontendChat')}</span>
-                </button>
-              </div>
               {moreGroups.map((group, groupIndex) => (
                 <div className="modern-more-group" key={group[0].id}>
                   {group.map((item, itemIndex) => (
-                    <button
-                      type="button"
-                      className="modern-more-item"
-                      role="menuitem"
-                      tabIndex={moreOpen ? 0 : -1}
-                      key={item.id}
-                      style={{ '--menu-index': groupIndex * 4 + itemIndex + 1 }}
-                      onClick={() => openMoreModule(item.id)}
-                    >
-                      <ModernIcon name={item.icon} size={18} />
-                      <span>{item.label}</span>
-                    </button>
+                    item.href ? (
+                      <a
+                        className="modern-more-item"
+                        role="menuitem"
+                        tabIndex={moreOpen ? 0 : -1}
+                        key={item.id}
+                        href={item.href}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ '--menu-index': groupIndex * 4 + itemIndex }}
+                        onClick={() => setMoreOpen(false)}
+                      >
+                        <ModernIcon name={item.icon} size={18} />
+                        <span>{item.label}</span>
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        className="modern-more-item"
+                        role="menuitem"
+                        tabIndex={moreOpen ? 0 : -1}
+                        key={item.id}
+                        style={{ '--menu-index': groupIndex * 4 + itemIndex }}
+                        onClick={() => openMoreModule(item.id)}
+                      >
+                        <ModernIcon name={item.icon} size={18} />
+                        <span>{item.label}</span>
+                      </button>
+                    )
                   ))}
                 </div>
               ))}
-              <button
-                type="button"
-                className="modern-more-version"
-                role="menuitem"
-                tabIndex={moreOpen ? 0 : -1}
-                onClick={() => openMoreModule('changelog')}
-                title={t('modern.viewChangelog')}
-              >
-                <ModernIcon name="info" size={17} />
-                <span>Atolla</span>
-                <small>{CURRENT_VERSION}</small>
-              </button>
               <button
                 type="button"
                 className="modern-more-item danger-item"
@@ -499,17 +591,22 @@ export default function ModernWorkspace({
           onUnauthorized={onUnauthorized}
           active={showChat}
           conversationRefreshKey={refreshKey}
+          focusEpoch={leaderOpenKey}
           openHire={hireOpen || openHire}
           openSettings={openSettings}
           onHireConsumed={() => { setHireOpen(false); onHireConsumed?.() }}
           onAgentHired={handleAgentHired}
+          onAgentUpdated={loadConversations}
           // 灵动岛深链优先于侧栏当前选中，否则审批跳转会被旧 selected 盖住
-          focusAgentId={Number(focusAgentId) > 0 ? focusAgentId : (selected?.agent_id || 0)}
+          focusAgentId={Number(focusAgentId) > 0 ? focusAgentId : (leaderFocus && leaderAgent ? leaderAgent.id : (selected?.agent_id || 0))}
+          leaderAgentId={leaderAgent?.id || 0}
           focusApprovalRequestId={focusApprovalRequestId}
           onFocusConsumed={onFocusConsumed}
           onApprovalFocusConsumed={onApprovalFocusConsumed}
           onOpenWorkflowRun={onOpenWorkflowRun}
           onOpenGroupChat={onOpenGroupChat}
+          onOpenTaskConversation={openLeaderTaskConversation}
+          onInitialReady={() => setAgentPanelReady(true)}
         />
       </main>
       {hireGroupOpen && (

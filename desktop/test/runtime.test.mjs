@@ -18,6 +18,7 @@ test('packaged runtime uses application resources and Application Support data',
     repositoryRoot: '/workspace/Atolla',
   })
   assert.equal(paths.serverExecutable, '/Applications/Atolla.app/Contents/Resources/bin/atolla-server')
+  assert.equal(paths.permissionHookExecutable, '/Applications/Atolla.app/Contents/Resources/bin/avatar-hook')
   assert.equal(paths.webDir, '/Applications/Atolla.app/Contents/Resources/web')
   const environment = buildBackendEnvironment({
     inheritedEnvironment: { HOME: '/Users/example', PATH: '/usr/bin:/bin' },
@@ -27,6 +28,7 @@ test('packaged runtime uses application resources and Application Support data',
   })
   assert.equal(environment.AVATAR_RUNTIME_ROOT, userDataPath)
   assert.equal(environment.AVATAR_DESKTOP, '1')
+  assert.equal(environment.AVATAR_HOOK_BIN, '/Applications/Atolla.app/Contents/Resources/bin/avatar-hook')
   await ensureRuntimeDirectories(paths)
   await writeFile(paths.databasePath, 'existing-data')
   await ensureRuntimeDirectories(paths)
@@ -42,7 +44,16 @@ test('development runtime starts Go from the repository server directory', () =>
   })
   assert.equal(paths.serverExecutable, 'go')
   assert.equal(paths.serverDirectory, '/workspace/Atolla/server')
+  assert.equal(paths.permissionHookExecutable, '/workspace/Atolla/server/bin/avatar-hook')
   assert.equal(paths.webDir, '/workspace/Atolla/web/dist')
+
+  const environment = buildBackendEnvironment({
+    inheritedEnvironment: { HOME: '/Users/example', PATH: '/usr/bin:/bin' },
+    isPackaged: false,
+    paths,
+    port: 8080,
+  })
+  assert.equal(environment.AVATAR_HOOK_BIN, '/workspace/Atolla/server/bin/avatar-hook')
 })
 
 test('desktop command path includes user-installed CLIs missing from Finder PATH', () => {

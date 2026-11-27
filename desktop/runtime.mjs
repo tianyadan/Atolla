@@ -21,6 +21,12 @@ export function resolveRuntimePaths({ isPackaged, resourcesPath, userDataPath, r
     serverExecutable: isPackaged
       ? path.join(resourcesPath, 'bin', 'atolla-server')
       : 'go',
+    permissionHookExecutable: isPackaged
+      ? path.join(resourcesPath, 'bin', 'avatar-hook')
+      : path.join(repositoryRoot, 'server', 'bin', 'avatar-hook'),
+    cliHookExecutable: isPackaged
+      ? path.join(resourcesPath, 'bin', 'atolla-cli-hook')
+      : path.join(repositoryRoot, 'server', 'bin', 'atolla-cli-hook'),
     serverDirectory: isPackaged
       ? undefined
       : path.join(repositoryRoot, 'server'),
@@ -203,6 +209,9 @@ export function buildBackendEnvironment({ inheritedEnvironment, isPackaged, path
     AVATAR_DB_DSN: dsn,
     AVATAR_LOG_DIR: paths.logDir,
     AVATAR_WEB_DIR: paths.webDir ?? '',
+    // Claude PreToolUse 必须拿到审批桥接；缺失时非交互 CLI 会直接拒绝需确认的命令。
+    AVATAR_HOOK_BIN: paths.permissionHookExecutable ?? '',
+    ATOLLA_CLI_HOOK_BIN: paths.cliHookExecutable ?? '',
   }
   if (isPackaged) {
     environment.AVATAR_RUNTIME_ROOT = paths.applicationDataRoot

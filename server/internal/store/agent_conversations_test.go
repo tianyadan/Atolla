@@ -99,6 +99,15 @@ func TestAgentConversationListOrdersAndFallsBackTitle(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
 	agentID := createTestAgent(t, st, "modern-thread-list")
+	packID := "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+	if err := st.CreateAvatarPack(ctx, AvatarPack{PackID: packID, Name: "会话列表头像"}, AvatarPackVersion{
+		PackID: packID, Version: 1, PackageChecksum: "conversation-avatar-sum",
+	}); err != nil {
+		t.Fatalf("create avatar pack: %v", err)
+	}
+	if err := st.SetManagedAgentAvatarPack(ctx, agentID, packID, 1); err != nil {
+		t.Fatalf("set agent avatar pack: %v", err)
+	}
 	first, err := st.CreateAndActivateAgentConversation(ctx, agentID, "")
 	if err != nil {
 		t.Fatalf("create first: %v", err)
@@ -130,6 +139,9 @@ func TestAgentConversationListOrdersAndFallsBackTitle(t *testing.T) {
 	}
 	if gotSecond == nil || gotSecond.Title != "明确标题" || !gotSecond.Active {
 		t.Fatalf("explicit title/current=%+v", gotSecond)
+	}
+	if gotSecond.AvatarPackID != packID || gotSecond.AvatarPackVersion != 1 {
+		t.Fatalf("conversation avatar ref=%q/%d want %q/1", gotSecond.AvatarPackID, gotSecond.AvatarPackVersion, packID)
 	}
 	if gotSecond.UpdatedAt.Before(gotFirst.UpdatedAt) {
 		t.Fatalf("newest thread ordered behind old thread: new=%v old=%v", gotSecond.UpdatedAt, gotFirst.UpdatedAt)

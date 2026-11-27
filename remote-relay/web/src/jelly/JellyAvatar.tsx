@@ -10,6 +10,8 @@ import {
   prefersReducedMotion,
   type JellyActionState,
 } from './jellySprite'
+import type { AvatarPackRef } from './avatarPack'
+import { useAvatarPackSprite } from './useAvatarPackSprite'
 
 const FLOAT_MS = 3000
 const JUMP_MS = 600
@@ -33,6 +35,8 @@ type Props = {
   className?: string
   title?: string
   'aria-label'?: string
+  instanceId?: string
+  pack?: AvatarPackRef | null
 }
 
 /** 可复用像素水母头像（v3：9 行动作精灵表，含 ponder / coding） */
@@ -43,6 +47,8 @@ export function JellyAvatar({
   className = '',
   title,
   'aria-label': ariaLabel,
+  instanceId,
+  pack,
 }: Props) {
   const safeColor = isJellyColor(color) ? normalizeJellyColor(color) || 'blue' : 'blue'
   const px = Math.max(8, Math.round(Number(size) || 32))
@@ -50,6 +56,7 @@ export function JellyAvatar({
   const [frame, setFrame] = useState(0)
   const [reduced, setReduced] = useState(() => prefersReducedMotion())
   const [flashOn, setFlashOn] = useState(true)
+  const customSprite = useAvatarPackSprite(instanceId, pack, px)
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return undefined
@@ -125,7 +132,7 @@ export function JellyAvatar({
     width: px,
     height: px,
     '--jelly-cell': `${cellPx}px`,
-    backgroundImage: `url(${jellySpriteUrl(safeColor, scale)})`,
+    backgroundImage: `url(${customSprite || jellySpriteUrl(safeColor, scale)})`,
     backgroundSize: `${sheetW}px ${sheetH}px`,
     backgroundPosition: `${bgX}px ${bgY}px`,
     transform,

@@ -457,6 +457,18 @@ func (s *Service) RetryLegacyMemoryGeneration(ctx context.Context, id int64) err
 	return nil
 }
 
+// DeleteLegacyMemory 永久删除尚未认领的离职记忆。
+func (s *Service) DeleteLegacyMemory(ctx context.Context, id int64) error {
+	memory, err := s.Store.GetLegacyMemory(ctx, id)
+	if err != nil {
+		return err
+	}
+	if memory == nil {
+		return fmt.Errorf("memory not found")
+	}
+	return s.Store.DeleteUnclaimedLegacyMemory(ctx, id)
+}
+
 // ClaimLegacyMemory mounts a book onto an agent once (max 5).
 func (s *Service) ClaimLegacyMemory(ctx context.Context, memoryID, agentID int64) error {
 	a, err := s.Store.GetManagedAgent(ctx, agentID)

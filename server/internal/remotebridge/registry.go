@@ -25,6 +25,8 @@ type ExecContext struct {
 	Runtime AgentRuntime
 	Viewer  MobileViewer
 	Config  *ConfigStore
+	// AvatarPackRoot 仅供测试或自定义数据目录注入；空值使用 ~/.atolla/avatar-packs。
+	AvatarPackRoot string
 }
 
 // RegisteredActions lists actions advertised at register/heartbeat.
@@ -71,6 +73,10 @@ func RegisteredActions() []string {
 		"notify.prefs.update",
 		"notify.bark.verify.send",
 		"notify.bark.verify.confirm",
+		"cli.hooks.list",
+		"cli.hooks.detect",
+		"cli.hooks.update",
+		"cli.hooks.repair",
 		"engines.usage.get",
 		"jevos.settings.get",
 		"jevos.settings.install",
@@ -94,7 +100,7 @@ var Handlers = map[string]Handler{
 	"agent.task_queue.cancel":     handleAgentTaskQueueCancel,
 	"agent.task_queue.update":     handleAgentTaskQueueUpdate,
 	"agent.task_queue.clear_done": handleAgentTaskQueueClearDone,
-	"receptionist.ask":            handleReceptionistAsk,
+	"receptionist.ask":            handleSiriAgentAsk,
 	"github.idea.event":           handleGitHubIdeaEvent,
 	"agent.stop":                  handleAgentStop,
 	"agent.set_task_plan":         handleAgentSetTaskPlan,
@@ -123,6 +129,10 @@ var Handlers = map[string]Handler{
 	"notify.prefs.update":         handleNotifyPrefsUpdate,
 	"notify.bark.verify.send":     handleNotifyBarkVerifySend,
 	"notify.bark.verify.confirm":  handleNotifyBarkVerifyConfirm,
+	"cli.hooks.list":              handleCLIHooksList,
+	"cli.hooks.detect":            handleCLIHooksDetect,
+	"cli.hooks.update":            handleCLIHookUpdate,
+	"cli.hooks.repair":            handleCLIHookRepair,
 	"engines.usage.get":           handleEnginesUsageGet,
 	"jevos.settings.get":          handleJevosSettingsGet,
 	"jevos.settings.install":      handleJevosSettingsInstall,

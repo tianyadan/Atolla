@@ -20,7 +20,7 @@ func TestRegisteredActionsMatchHandlers(t *testing.T) {
 
 func TestRegisteredActionsCount(t *testing.T) {
 	n := len(RegisteredActions())
-	if n != 47 {
-		t.Fatalf("expected 47 V1 actions, got %d", n)
+	if n != 51 {
+		t.Fatalf("expected 51 V1 actions, got %d", n)
 	}
 }

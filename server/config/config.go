@@ -22,6 +22,7 @@ type Config struct {
 	PermissionWaitSec int    // 等待用户点授权的秒数
 	ReviewTimeoutSec  int    // AI 自动审核单次调用超时(秒)
 	HookBin           string // PreToolUse hook 可执行文件绝对路径
+	CLIHookBin        string // 外部 Agent CLI 完成通知 Hook Bridge
 	BackendURL        string // hook 回调的后端地址(供 CLI 子进程使用)
 	NotifyScript      string // 待授权 Bark 脚本(scripts/notify-permission.sh)
 	BarkNotify        bool   // 是否推送 Bark(默认 true;AVATAR_BARK_NOTIFY=0 关闭)
@@ -95,6 +96,7 @@ func Load() Config {
 		PermissionWaitSec: atoi(getenv("AVATAR_PERMISSION_WAIT_SEC", "120")),
 		ReviewTimeoutSec:  atoi(getenv("AVATAR_REVIEW_TIMEOUT_SEC", "20")),
 		HookBin:           getenv("AVATAR_HOOK_BIN", ""),
+		CLIHookBin:        getenv("ATOLLA_CLI_HOOK_BIN", ""),
 		BackendURL:        getenv("AVATAR_BACKEND_URL", "http://127.0.0.1:8080"),
 		NotifyScript:      getenv("AVATAR_NOTIFY_SCRIPT", ""),
 		BarkNotify:        getenv("AVATAR_BARK_NOTIFY", "1") != "0",

@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		041FD3495F09FBB8AAC9A2F2 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 43D615F469784BE76E2946C2 /* Foundation.framework */; };
 		0FC7C1817A4F4539C1AAD895 /* AtollaIslandPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9CA96795FA375736EB084C9 /* AtollaIslandPlugin.swift */; };
+		0FC7C1827A4F4539C1AAD896 /* AtollaAvatarPackPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9CA967A5FA375736EB084CA /* AtollaAvatarPackPlugin.swift */; };
 		1135C7D9FFAD4E57B25480F4 /* jelly-red-32.png in Resources */ = {isa = PBXBuildFile; fileRef = B0261F4D33E62F4C22C4D222 /* jelly-red-32.png */; };
 		127E595C3FE3D4C4FBE687FC /* jelly-green-32.png in Resources */ = {isa = PBXBuildFile; fileRef = E639BC2829DD439D8BD5365D /* jelly-green-32.png */; };
 		167C409B3EF24428B19D124A /* AtollaCredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 914DF0D34C2C4F5B98218F9A /* AtollaCredentialStore.swift */; };
@@ -105,6 +106,7 @@
 		A11F0005AAAA000100010005 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		A11F0006AAAA000100010006 /* AtollaIslandWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AtollaIslandWidget.entitlements; sourceTree = "<group>"; };
 		A9CA96795FA375736EB084C9 /* AtollaIslandPlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AtollaIslandPlugin.swift; sourceTree = "<group>"; };
+		A9CA967A5FA375736EB084CA /* AtollaAvatarPackPlugin.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AtollaAvatarPackPlugin.swift; sourceTree = "<group>"; };
 		AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_App.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		AF51FD2D460BCFE21FA515B2 /* Pods-App.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-App.release.xcconfig"; path = "Pods/Target Support Files/Pods-App/Pods-App.release.xcconfig"; sourceTree = "<group>"; };
 		B0261F4D33E62F4C22C4D222 /* jelly-red-32.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = "jelly-red-32.png"; sourceTree = "<group>"; };
@@ -212,6 +214,7 @@
 				C45A8B2D0E3F416295A7B9D1 /* AskReceptionistIntent.swift */,
 				E67C0D4F20516283B7C9D1E3 /* ListAgentsIntent.swift */,
 				A9CA96795FA375736EB084C9 /* AtollaIslandPlugin.swift */,
+				A9CA967A5FA375736EB084CA /* AtollaAvatarPackPlugin.swift */,
 				6AA123B72AAA62BDEBA316DB /* AtollaBridgeViewController.swift */,
 			);
 			path = App;
@@ -415,6 +418,7 @@
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				F1B4A57DA018749B05A8ED49 /* AtollaBusyAttributes.swift in Sources */,
 				0FC7C1817A4F4539C1AAD895 /* AtollaIslandPlugin.swift in Sources */,
+				0FC7C1827A4F4539C1AAD896 /* AtollaAvatarPackPlugin.swift in Sources */,
 				167C409B3EF24428B19D124A /* AtollaCredentialStore.swift in Sources */,
 				21E8BB4620D24B91AAED72CF /* AtollaCredentialPlugin.swift in Sources */,
 				6875F78E2C8D4D359C49C9D1 /* AtollaRelayClient.swift in Sources */,
@@ -484,13 +488,13 @@
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = AtollaIslandWidget/AtollaIslandWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEVELOPMENT_TEAM = 2BKW4AX95S;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = AtollaIslandWidget/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 1.0.4;
+				MARKETING_VERSION = 0.2.8;
 				PRODUCT_BUNDLE_IDENTIFIER = com.atolla.mobile.AtollaIslandWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -507,13 +511,13 @@
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = AtollaIslandWidget/AtollaIslandWidget.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEVELOPMENT_TEAM = 2BKW4AX95S;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = AtollaIslandWidget/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 1.0.4;
+				MARKETING_VERSION = 0.2.8;
 				PRODUCT_BUNDLE_IDENTIFIER = com.atolla.mobile.AtollaIslandWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
@@ -637,12 +641,12 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEVELOPMENT_TEAM = 2BKW4AX95S;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 1.0.4;
+				MARKETING_VERSION = 0.2.8;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = com.atolla.mobile;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -659,12 +663,12 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				DEVELOPMENT_TEAM = 2BKW4AX95S;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 1.0.4;
+				MARKETING_VERSION = 0.2.8;
 				PRODUCT_BUNDLE_IDENTIFIER = com.atolla.mobile;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";

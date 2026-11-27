@@ -1,10 +1,12 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { hasBearerToken, shouldForceLogout } from './authRequest.js'
 import AgentMarkdown from './agentMarkdown.jsx'
 import StaticHtml from './staticHtml.jsx'
 import { hasTextSelection, isSelectingText } from './selectionGuard.js'
 import JellyAvatar from './JellyAvatar.jsx'
-import JellyColorPicker from './JellyColorPicker.jsx'
+import AvatarPicker from './AvatarPicker.jsx'
+import SettingsSelect from './SettingsSelect.jsx'
 import {
   assignJellyColor,
   jellyColorPayload,
@@ -25,6 +27,7 @@ import {
 } from './managedAgentSessions.js'
 import { coalesceChatLog, shouldAppendAssistantChunk, stripRepeatedAssistantTail } from './coalesceChatLog.js'
 import AgentSkillsPanel from './AgentSkillsPanel.jsx'
+import AgentMCPPanel from './AgentMCPPanel.jsx'
 import TalentMarket from './TalentMarket.jsx'
 import DismissAgentModal from './DismissAgentModal.jsx'
 import {
@@ -121,6 +124,11 @@ function mapStoredMessages(items) {
       calleeName: meta?.callee_name,
       callerName: meta?.caller_name,
       attachments: Array.isArray(meta?.attachments) ? meta.attachments : [],
+      leaderActionId: meta?.leader_action_id || '',
+	  leaderStage: meta?.leader_stage || '',
+	  leaderRequestId: meta?.leader_request_id || '',
+      leaderTaskAgentId: Number(meta?.leader_task_agent_id) || 0,
+      leaderTaskConversationId: Number(meta?.leader_task_conversation_id) || 0,
       collapsed: m.role === 'invoke_quote',
     }
     if (m.role === 'process') {
@@ -365,14 +373,31 @@ function statusClass(st) {
   return 'idle'
 }
 
+/** 未选择数字员工时的 Atolla 水母员工标志：统一轮廓，避免头像几何图形拼接感。 */
+function DigitalEmployeeEmptyMark() {
+  return (
+    <svg className="ma-agent-empty-mark" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      <path className="ma-agent-empty-corner" d="M29 18H18v11M91 18h11v11M29 102H18V91M91 102h11V91" />
+      <path className="ma-agent-empty-body" d="M35 59c0-17.1 10.8-30 25-30s25 12.9 25 30v4H35v-4Z" />
+      <path className="ma-agent-empty-tentacle" d="M41 65v12c0 5 3.5 8 8 8s8-3 8-8V65m6 0v12c0 5 3.5 8 8 8s8-3 8-8V65" />
+      <path className="ma-agent-empty-face" d="M48 52h.1M72 52h.1" />
+      <path className="ma-agent-empty-signal" d="M60 29V20m-5 0h10" />
+    </svg>
+  )
+}
+
 /**
  * 管理台「数字人 · 对话」：授权弹窗、自动审核、分页、插话、设置。
  */
 export default function ManagedAgentsPanel({
   authHeaders, onUnauthorized, active = true, onOpenWorkflowRun, onOpenGroupChat,
-  focusAgentId = 0, onFocusConsumed, focusApprovalRequestId = '', onApprovalFocusConsumed,
+  focusAgentId = 0, focusEpoch = 0, onFocusConsumed, focusApprovalRequestId = '', onApprovalFocusConsumed,
+  leaderAgentId = 0,
   openHire = false, onHireConsumed, openSettings = false,
   conversationRefreshKey = 0, onAgentHired,
+  onAgentUpdated,
+  onInitialReady,
+  onOpenTaskConversation,
 }) {
   const { locale, t } = useLocale()
   const [agents, setAgents] = useState([])
@@ -399,7 +424,7 @@ export default function ManagedAgentsPanel({
   const [copyOpen, setCopyOpen] = useState(false)
   const [copyName, setCopyName] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsTab, setSettingsTab] = useState('basic') // basic | approval | skills | legacy
+  const [settingsTab, setSettingsTab] = useState('basic') // basic | approval | skills | mcp | legacy
   const [detailMoreOpen, setDetailMoreOpen] = useState(false)
   const [skillsSubTab, setSkillsSubTab] = useState('installed') // installed | store
   const [dismissTarget, setDismissTarget] = useState(null) // agent | null
@@ -407,6 +432,7 @@ export default function ManagedAgentsPanel({
   const [newName, setNewName] = useState('新同事')
   const [newEngine, setNewEngine] = useState('claude')
   const [newJobRole, setNewJobRole] = useState('')
+  const [newPreferredWorkDir, setNewPreferredWorkDir] = useState('')
   const [newContextWindow, setNewContextWindow] = useState(1000000)
   const [contextWindowDraft, setContextWindowDraft] = useState(1000000)
   /** 引擎模型 id；空=CLI 默认 */
@@ -419,6 +445,9 @@ export default function ManagedAgentsPanel({
   const [newJellyColor, setNewJellyColor] = useState(() => assignJellyColor('new'))
   const [jellyColorDraft, setJellyColorDraft] = useState('blue')
   const [copyJellyColor, setCopyJellyColor] = useState('blue')
+  const [newAvatarPack, setNewAvatarPack] = useState({ id: '', version: 0 })
+  const [copyAvatarPack, setCopyAvatarPack] = useState({ id: '', version: 0 })
+  const [avatarPackDraft, setAvatarPackDraft] = useState({ id: '', version: 0 })
   const [createErr, setCreateErr] = useState('')
   const [newPolicy, setNewPolicy] = useState(() => emptyPolicy())
   const [policyDraft, setPolicyDraft] = useState(() => emptyPolicy())
@@ -448,6 +477,7 @@ export default function ManagedAgentsPanel({
   const [busy, setBusy] = useState(false)
   const [renameDraft, setRenameDraft] = useState('')
   const [jobRoleDraft, setJobRoleDraft] = useState('')
+  const [preferredWorkDirDraft, setPreferredWorkDirDraft] = useState('')
   const [rulesDraft, setRulesDraft] = useState('')
   const [permBusy, setPermBusy] = useState(false)
   const [autoSaving, setAutoSaving] = useState(false)
@@ -481,6 +511,7 @@ export default function ManagedAgentsPanel({
   viewRef.current = { active, selectedId: selectedId, agents }
 
   const selected = agents.find((a) => a.id === selectedId) || null
+  const leaderMode = !!selected && Number(selected.id) === Number(leaderAgentId)
 
   /** 中断后的提问只恢复为草稿，不自动再次发送；同一按钮本次页面内只允许成功一次。 */
   const restoreInterruptedMessage = useCallback((message, key) => {
@@ -910,7 +941,10 @@ export default function ManagedAgentsPanel({
             && oldestDbCursor > 0 && timelineCursor(m) < oldestDbCursor,
         )
         const pendingLocal = (getAgentSession(id).chatLog || []).filter(
-          (m) => m?.id == null && m.role !== 'command',
+		  (m) => m?.id == null && m.role !== 'command' && !(
+			m.leaderRequestId && fromDb.some((db) => db.leaderRequestId === m.leaderRequestId &&
+				(db.leaderStage === m.leaderStage || (m.leaderStage === 'pending' && ['quick', 'failed'].includes(db.leaderStage))))
+		  ),
         )
         next = coalesceChatLog([...olderLocal, ...pendingLocal], fromDb)
       } else if (force || (initial && current.chatLog.length)) {
@@ -993,8 +1027,15 @@ export default function ManagedAgentsPanel({
 
   useEffect(() => {
     // 文档隐藏时不打首屏名单；回到前台由主轮询 kick 补拉
-    if (document.visibilityState !== 'visible') return
-    loadAgents()
+    if (document.visibilityState !== 'visible') {
+      onInitialReady?.()
+      return
+    }
+    // 成功时等待名单落入状态；失败时也必须结束启动页，避免界面永久停留。
+    loadAgents().then(
+      () => onInitialReady?.(),
+      () => onInitialReady?.(),
+    )
     /* eslint-disable-next-line */
   }, [])
 
@@ -1017,13 +1058,14 @@ export default function ManagedAgentsPanel({
         setPolicyDraft(policyFromAgent(a))
         setContextWindowDraft(a.context_window_tokens || 1000000)
         setJellyColorDraft(resolveJellyColor(a))
+        setAvatarPackDraft({ id: a.avatar_pack_id || '', version: Number(a.avatar_pack_version) || 0 })
       }
       setSettingsTab('basic')
       setSettingsOpen(true)
     }
     onFocusConsumed?.()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusAgentId, openSettings])
+  }, [focusAgentId, focusEpoch, openSettings])
 
   // 灵动岛审批深链：主动拉取 pending 并把指定命令提到首位（不依赖内存里是否还有旧队列）
   useEffect(() => {
@@ -1077,6 +1119,26 @@ export default function ManagedAgentsPanel({
     if (document.visibilityState === 'visible') void loadDetail(selected.id, { initial: true }).catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, conversationRefreshKey, selected?.id])
+
+  // Leader 的任务终态回执由其他数字人的后台队列写入，不经当前聊天 SSE。
+  // 仅在 Leader 会话可见且空闲时同步，避免后台回报被下一次发送前的旧快照覆盖。
+  useEffect(() => {
+    if (!active || !selectedId || Number(selectedId) !== Number(leaderAgentId)) return undefined
+    let stopped = false
+    const pull = () => {
+      if (stopped || document.visibilityState !== 'visible' || getAgentSession(selectedId).loading) return
+      void deskFlightRef.current(`leader-report-${selectedId}`, () => loadDetail(selectedId, { force: true })).catch(() => {})
+    }
+    const timer = window.setInterval(pull, POLL_IDLE_MS)
+    const onVisible = () => pull()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, selectedId, leaderAgentId])
 
   // 切换数字人只更换图片草稿桶；预览 URL 留到删除、发送或页面卸载时释放。
   useEffect(() => {
@@ -1346,6 +1408,7 @@ export default function ManagedAgentsPanel({
         body: JSON.stringify({
           name: newName.trim() || '未命名员工',
           job_role: newJobRole,
+          preferred_work_dir: newPreferredWorkDir,
           engine: newEngine,
           context_window_tokens: newContextWindow,
           rules_prompt: newRules,
@@ -1357,6 +1420,8 @@ export default function ManagedAgentsPanel({
           schedule_cron: newPolicy.schedule_enabled ? (newPolicy.schedule_cron || '') : '',
           schedule_label: newPolicy.schedule_enabled ? (newPolicy.schedule_label || '') : '',
           ...jellyColorPayload(newJellyColor),
+          avatar_pack_id: newAvatarPack.id,
+          avatar_pack_version: newAvatarPack.version,
         }),
       })
       if (res.status === 401) { onUnauthorized?.(); return }
@@ -1377,8 +1442,10 @@ export default function ManagedAgentsPanel({
       }
       setCreateOpen(false)
       setNewJobRole('')
+      setNewPreferredWorkDir('')
       setNewPolicy(emptyPolicy())
       setNewJellyColor(assignJellyColor(String(Date.now())))
+      setNewAvatarPack({ id: '', version: 0 })
       await loadAgents(d?.id, { forceSelect: true })
       onAgentHired?.(d)
     } catch (err) {
@@ -1399,6 +1466,8 @@ export default function ManagedAgentsPanel({
         body: JSON.stringify({
           name,
           ...jellyColorPayload(copyJellyColor),
+          avatar_pack_id: copyAvatarPack.id,
+          avatar_pack_version: copyAvatarPack.version,
         }),
       })
       if (res.status === 401) { onUnauthorized?.(); return }
@@ -1434,6 +1503,7 @@ export default function ManagedAgentsPanel({
         body: JSON.stringify({
           name: renameDraft.trim() || selected.name,
           job_role: jobRoleDraft,
+          preferred_work_dir: preferredWorkDirDraft,
           context_window_tokens: contextWindowDraft,
           model: String(modelDraft || '').trim(),
           rules_prompt: rulesDraft,
@@ -1445,6 +1515,8 @@ export default function ManagedAgentsPanel({
           schedule_cron: policyDraft.schedule_enabled ? (policyDraft.schedule_cron || '') : '',
           schedule_label: policyDraft.schedule_enabled ? (policyDraft.schedule_label || '') : '',
           ...jellyColorPayload(jellyColorDraft),
+          avatar_pack_id: avatarPackDraft.id,
+          avatar_pack_version: avatarPackDraft.version,
         }),
       })
       if (res.status === 401) { onUnauthorized?.(); return }
@@ -1454,12 +1526,14 @@ export default function ManagedAgentsPanel({
         return
       }
       setAgents((prev) => prev.map((a) => (
-        a.id === selected.id ? { ...a, jelly_color: jellyColorDraft, job_role: jobRoleDraft } : a
+        a.id === selected.id ? { ...a, jelly_color: jellyColorDraft, avatar_pack_id: avatarPackDraft.id, avatar_pack_version: avatarPackDraft.version, job_role: jobRoleDraft } : a
       )))
       setSettingsOpen(false)
       await loadAgents(selected.id)
       // 换工作区后可能写入系统提示，刷新对话区
       await loadDetail(selected.id, { force: true })
+      // 头像、名称等摘要字段也用于最近对话列表，保存后立即同步侧栏。
+      await onAgentUpdated?.()
     } finally { setBusy(false) }
   }
 
@@ -1525,6 +1599,7 @@ export default function ManagedAgentsPanel({
     if (!selected) return
     setRenameDraft(selected.name || '')
     setJobRoleDraft(selected.job_role || '')
+    setPreferredWorkDirDraft(selected.preferred_work_dir || '')
     setRulesDraft(selected.rules_prompt || '')
     setPolicyDraft(policyFromAgent(selected))
     setContextWindowDraft(selected.context_window_tokens || 1000000)
@@ -1532,6 +1607,7 @@ export default function ManagedAgentsPanel({
     setModelDraft(m)
     setModelPick(m ? '__custom__' : '')
     setJellyColorDraft(resolveJellyColor(selected))
+    setAvatarPackDraft({ id: selected.avatar_pack_id || '', version: Number(selected.avatar_pack_version) || 0 })
     setSettingsTab(tab)
     setSettingsOpen(true)
     setDetailMoreOpen(false)
@@ -1802,7 +1878,55 @@ export default function ManagedAgentsPanel({
         })
       } else if (ev.type === 'agent_phase') {
         patchAgentSession(agentId, { agentPhase: ev.phase || '' })
-      } else if (ev.type === 'task_plan_awaiting_confirm') {
+	  } else if (ev.type === 'leader_pending') {
+		setAgentChatLog(agentId, (prev) => prev.some((m) => m.leaderRequestId === ev.request_id)
+			? prev : [...prev, {
+				role: 'assistant', content: '…', leaderStage: 'pending', leaderRequestId: ev.request_id,
+				time: Date.now(), uid: `leader-pending-${ev.request_id}`, leaderFresh: true,
+			}])
+	  } else if (ev.type === 'leader_fast') {
+		setAgentChatLog(agentId, (prev) => {
+			const n = [...prev]
+			if (n.some((m) => m.id != null && m.id === ev.message_id)) return n
+			const idx = n.findIndex((m) => m.leaderRequestId === ev.request_id && m.leaderStage === 'pending')
+			// 沿用占位气泡的 key，正文在原位替换，避免卸载重建造成二次弹出和滚动跳动。
+			const row = { id: ev.message_id, role: 'assistant', content: ev.content || '', leaderStage: 'quick',
+				leaderRequestId: ev.request_id, time: Date.now(), uid: idx >= 0 ? n[idx].uid : `leader-fast-${ev.request_id}`,
+				leaderFresh: idx < 0 }
+			if (idx >= 0) n[idx] = row
+			else n.push(row)
+			return n
+		})
+	  } else if (ev.type === 'leader_message') {
+		setAgentChatLog(agentId, (prev) => {
+			if (prev.some((m) => m.id != null && m.id === ev.message_id)) return prev
+			const n = [...prev]
+			const idx = n.findIndex((m) => m.leaderRequestId === ev.request_id && m.leaderStage === 'pending')
+			let meta = {}
+			try { meta = JSON.parse(ev.meta_json || '{}') || {} } catch { /* 历史记录仍由时间线校准 */ }
+			const row = { id: ev.message_id, role: 'assistant', content: ev.content || '',
+				leaderStage: ev.stage, leaderRequestId: ev.request_id, leaderFresh: true,
+				leaderActionId: meta.leader_action_id || '', leaderTaskAgentId: Number(meta.leader_task_agent_id) || 0,
+				leaderTaskConversationId: Number(meta.leader_task_conversation_id) || 0,
+				error: ev.stage === 'failed', time: Date.now(), uid: `leader-stage-${ev.message_id}` }
+			if (idx >= 0) n[idx] = row
+			else n.push(row)
+			return n
+		})
+	  } else if (ev.type === 'leader_error') {
+		setAgentChatLog(agentId, (prev) => {
+			const n = [...prev]
+			const idx = n.findIndex((m) => m.leaderRequestId === ev.request_id && m.leaderStage === 'pending')
+			const row = { role: 'assistant', content: `处理未开始：${ev.message || '模型未返回回复'}`,
+				leaderStage: 'failed', leaderRequestId: ev.request_id, error: true,
+				time: Date.now(), uid: idx >= 0 ? n[idx].uid : `leader-failed-${ev.request_id}` }
+			if (idx >= 0) n[idx] = row
+			else n.push(row)
+			return n
+		})
+	  } else if (ev.type === 'leader_waiting') {
+		// 幂等重试仍在等待时保留“…”；后台结果由会话时间线轮询原位替换。
+	  } else if (ev.type === 'task_plan_awaiting_confirm') {
         const payload = ev.payload || {}
         patchAgentSession(agentId, {
           activeTaskPlan: {
@@ -2100,6 +2224,8 @@ export default function ManagedAgentsPanel({
     const atts = (attachments || []).filter((a) => a?.url || a?.id)
     const taskId = Number(opts.taskId) || 0
     const resumePrefix = !!opts.resumePrefix
+	const leaderRequestId = Number(agentId) === Number(leaderAgentId) && !taskId
+		? (globalThis.crypto?.randomUUID?.() || `ask-${Date.now()}-${Math.random().toString(36).slice(2)}`) : ''
     const ac = new AbortController()
     // 先钉底再改会话，避免中间一次 effect 读到旧的 stickBottom=false
     stickBottomRef.current = true
@@ -2121,7 +2247,7 @@ export default function ManagedAgentsPanel({
     // pending: 轮询 force 校准时由 coalesce 保留，避免乐观气泡被冲掉
     setAgentChatLog(agentId, (prev) => [
       ...prev,
-      { role: 'user', content: q, attachments: atts, time: Date.now(), pending: true, uid: localMsgUid() },
+      { role: 'user', content: q, attachments: atts, time: Date.now(), pending: true, uid: localMsgUid(), leaderFresh: !!leaderRequestId },
     ])
     scrollChatToBottom()
     pendingQueueNextRef.current = null
@@ -2131,6 +2257,7 @@ export default function ManagedAgentsPanel({
         headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           question: q,
+		  request_id: leaderRequestId || undefined,
           attachments: atts,
           task_id: taskId || undefined,
           resume_prefix: resumePrefix || undefined,
@@ -2665,10 +2792,10 @@ export default function ManagedAgentsPanel({
   const chatLocked = isChatLocked(selected)
 
   return (
-    <section className="ma-panel ma-panel-focus">
+    <section className={`ma-panel ma-panel-focus${leaderMode ? ' ma-leader-mode' : ''}`}>
       <div className="ma-layout">
         <div className="ma-main ma-main-with-tq">
-          {selected ? (
+          {selected && !leaderMode ? (
             <TaskQueueRail
               agentId={selected.id}
               authHeaders={authHeaders}
@@ -2684,10 +2811,15 @@ export default function ManagedAgentsPanel({
             />
           ) : null}
           {!selected ? (
-            <div className="empty ma-empty ma-empty-hero">
-              <div className="ma-empty-icon" aria-hidden="true" />
-              <p>还没有选中同事</p>
-              <p className="ma-empty-sub">从左侧最近对话选择同事，或使用招聘按钮添加新员工</p>
+            <div className="ma-empty ma-empty-hero ma-agent-empty">
+              <div className="ma-agent-empty-visual"><DigitalEmployeeEmptyMark /></div>
+              <span className="ma-agent-empty-kicker">数字员工工作区</span>
+              <h2>当前尚未选择数字员工</h2>
+              <p className="ma-empty-sub">从左侧最近对话中选择一位数字员工，或招聘新的数字员工开始工作。</p>
+              <button type="button" className="ma-agent-empty-action" onClick={() => setTalentMarketOpen(true)}>
+                <span>招聘数字员工</span>
+                <span aria-hidden="true">↗</span>
+              </button>
             </div>
           ) : (
             <div className="ma-detail">
@@ -2696,6 +2828,8 @@ export default function ManagedAgentsPanel({
                   <JellyAvatar
                     className="ma-avatar ma-avatar-md"
                     color={resolveJellyColor(selected)}
+                    packId={selected.avatar_pack_id}
+                    packVersion={selected.avatar_pack_version}
                     size={36}
                     state={sess.loading
                       ? jellyStateFromRunningPhase(sess.agentPhase)
@@ -2705,19 +2839,19 @@ export default function ManagedAgentsPanel({
                   />
                   <h3 className="ma-detail-name">
                     {selected.name}
-                    {selected.mobile_viewing ? <MobileViewerIcon /> : null}
+                    {!leaderMode && selected.mobile_viewing ? <MobileViewerIcon /> : null}
                   </h3>
-                  <EngineTagWithSkills engine={selected.engine} skillCount={selected.skill_count} />
-                  <span className={`ma-status st-${cloneInitBusy ? 'initializing' : statusClass(getAgentSession(selected.id).compressing ? 'compressing' : (getAgentSession(selected.id).loading ? 'running' : selected.status))}`}>
+                  {!leaderMode && <EngineTagWithSkills engine={selected.engine} skillCount={selected.skill_count} />}
+                  {!leaderMode && <span className={`ma-status st-${cloneInitBusy ? 'initializing' : statusClass(getAgentSession(selected.id).compressing ? 'compressing' : (getAgentSession(selected.id).loading ? 'running' : selected.status))}`}>
                     {statusLabel(selected)}
-                  </span>
-                  <EngineUsageChip
+                  </span>}
+                  {!leaderMode && <EngineUsageChip
                     engine={selected.engine}
                     authHeaders={authHeaders}
                     onUnauthorized={onUnauthorized}
                     active={active}
-                  />
-                  {workflowBusy && selected.occupancy?.workflow_run_id > 0 && onOpenWorkflowRun && (
+                  />}
+                  {!leaderMode && workflowBusy && selected.occupancy?.workflow_run_id > 0 && onOpenWorkflowRun && (
                     <button
                       type="button"
                       className="ghost"
@@ -2726,7 +2860,7 @@ export default function ManagedAgentsPanel({
                       查看团队任务
                     </button>
                   )}
-                  {liveRunSec(selected) > 0 && <span className="ma-runlive">{fmtSec(liveRunSec(selected))}</span>}
+                  {!leaderMode && liveRunSec(selected) > 0 && <span className="ma-runlive">{fmtSec(liveRunSec(selected))}</span>}
                 </div>
                 <div className="ma-detail-tools">
                   <button
@@ -2767,6 +2901,7 @@ export default function ManagedAgentsPanel({
                             onClick={() => {
                               setCopyName(`${selected.name || '未命名员工'} 副本`)
                               setCopyJellyColor(resolveJellyColor(selected))
+                              setCopyAvatarPack({ id: selected.avatar_pack_id || '', version: Number(selected.avatar_pack_version) || 0 })
                               setCopyOpen(true)
                               setDetailMoreOpen(false)
                             }}
@@ -2828,6 +2963,8 @@ export default function ManagedAgentsPanel({
                   onOpenImage={openMessageImage}
                   onRestoreMessage={restoreInterruptedMessage}
                   restoredMessageKeys={restoredMessageKeys}
+                  leaderMode={leaderMode}
+                  onOpenTaskConversation={onOpenTaskConversation}
                 />
                 {permQueue[0] && (
                   <PermCard
@@ -2837,15 +2974,17 @@ export default function ManagedAgentsPanel({
                     onDecide={decide}
                   />
                 )}
-                {!loading && liveThinking ? <ThinkingFold text={liveThinking} live={false} /> : null}
+                {!leaderMode && !loading && liveThinking ? <ThinkingFold text={liveThinking} live={false} /> : null}
                 {loading && (
                   <RunStatus
                     interrupting={interrupting}
                     runSec={liveRunSec(selected)}
-                    taskTokens={sess.taskTokens || 0}
+                    taskTokens={leaderMode ? 0 : (sess.taskTokens || 0)}
                     phase={sess.agentPhase}
                     jellyColor={resolveJellyColor(selected)}
-                    thinking={liveThinking}
+                    avatarPackId={selected.avatar_pack_id}
+                    avatarPackVersion={selected.avatar_pack_version}
+                    thinking={leaderMode ? '' : liveThinking}
                   />
                 )}
               </div>
@@ -3121,9 +3260,13 @@ export default function ManagedAgentsPanel({
         <div className="modal-mask" onClick={() => !busy && setCreateOpen(false)}>
           <form className="modal-card ma-settings" onClick={(e) => e.stopPropagation()} onSubmit={createAgent}>
             <h2>{t('agentSettings.createTitle')}</h2>
-            <JellyColorPicker
-              value={newJellyColor}
-              onChange={setNewJellyColor}
+            <AvatarPicker
+              color={newJellyColor}
+              onColorChange={setNewJellyColor}
+              packId={newAvatarPack.id}
+              packVersion={newAvatarPack.version}
+              onPackChange={(id, version) => setNewAvatarPack({ id, version })}
+              authHeaders={authHeaders}
               disabled={busy}
               label={t('agentSettings.jellyColor')}
               previewSize={64}
@@ -3131,24 +3274,22 @@ export default function ManagedAgentsPanel({
             <label>{t('agentSettings.createName')}<input value={newName} onChange={(e) => setNewName(e.target.value)} disabled={busy} /></label>
             <label>
               {t('agentSettings.jobRole')}
-              <select value={newJobRole} onChange={(e) => setNewJobRole(e.target.value)} disabled={busy}>
-                <option value="">{t('agentSettings.jobRoleNone')}</option>
-                {JOB_ROLES.map((role) => <option key={role.value} value={role.value}>{t(`agentSettings.role.${role.key}`)}</option>)}
-              </select>
+              <SettingsSelect
+                value={newJobRole}
+                disabled={busy}
+                ariaLabel={t('agentSettings.jobRole')}
+                options={[{ value: '', label: t('agentSettings.jobRoleNone') }, ...JOB_ROLES.map((role) => ({ value: role.value, label: t(`agentSettings.role.${role.key}`) }))]}
+                onChange={setNewJobRole}
+              />
             </label>
+            <label>{t('agentSettings.preferredWorkDir')}<input value={newPreferredWorkDir} onChange={(e) => setNewPreferredWorkDir(e.target.value)} placeholder="/path/to/project" disabled={busy} /><small>{t('agentSettings.preferredWorkDirHint')}</small></label>
             <label>
               {t('agentSettings.createEngine')}
-              <select value={newEngine} onChange={(e) => setNewEngine(e.target.value)} disabled={busy}>
-                {ENGINES.map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}
-              </select>
+              <SettingsSelect value={newEngine} disabled={busy} ariaLabel={t('agentSettings.createEngine')} options={ENGINES.map((engine) => ({ value: engine.id, label: engine.label }))} onChange={setNewEngine} />
             </label>
             <label>
               {t('agentSettings.contextWindow')}
-              <select value={newContextWindow} onChange={(e) => setNewContextWindow(Number(e.target.value))} disabled={busy}>
-                <option value={262144}>256K</option>
-                <option value={524288}>512K</option>
-                <option value={1000000}>1M</option>
-              </select>
+              <SettingsSelect value={newContextWindow} disabled={busy} ariaLabel={t('agentSettings.contextWindow')} options={[{ value: 262144, label: '256K' }, { value: 524288, label: '512K' }, { value: 1000000, label: '1M' }]} onChange={(next) => setNewContextWindow(Number(next))} />
             </label>
             <label>{t('agentSettings.createRules')}<textarea rows={4} value={newRules} onChange={(e) => setNewRules(e.target.value)} disabled={busy} /></label>
             <AgentPolicyFields
@@ -3174,9 +3315,13 @@ export default function ManagedAgentsPanel({
           <form className="modal-card ma-settings" onClick={(e) => e.stopPropagation()} onSubmit={copyAgent}>
             <h2>{t('agentSettings.copyTitle')}</h2>
             <p className="muted" style={{ margin: '0 0 8px' }}>{t('agentSettings.copyHintColor')}</p>
-            <JellyColorPicker
-              value={copyJellyColor}
-              onChange={setCopyJellyColor}
+            <AvatarPicker
+              color={copyJellyColor}
+              onColorChange={setCopyJellyColor}
+              packId={copyAvatarPack.id}
+              packVersion={copyAvatarPack.version}
+              onPackChange={(id, version) => setCopyAvatarPack({ id, version })}
+              authHeaders={authHeaders}
               disabled={busy}
               label={t('agentSettings.jellyColor')}
               previewSize={56}
@@ -3195,7 +3340,7 @@ export default function ManagedAgentsPanel({
       )}
 
       {settingsOpen && selected && (
-        <div className="modal-mask" onClick={() => {
+        <div className="modal-mask employee-settings-mask" onClick={() => {
           if (busy) return
           setSettingsOpen(false)
           loadAgents(selected.id)
@@ -3223,6 +3368,7 @@ export default function ManagedAgentsPanel({
               <button type="button" className={settingsTab === 'basic' ? 'active' : ''} onClick={() => setSettingsTab('basic')}>{t('agentSettings.tab.basic')}</button>
               <button type="button" className={settingsTab === 'approval' ? 'active' : ''} onClick={() => setSettingsTab('approval')}>{t('agentSettings.tab.approval')}</button>
               <button type="button" className={settingsTab === 'skills' ? 'active' : ''} onClick={() => setSettingsTab('skills')}>{t('agentSettings.tab.skills')}</button>
+              <button type="button" className={settingsTab === 'mcp' ? 'active' : ''} onClick={() => setSettingsTab('mcp')}>{t('agentSettings.tab.mcp')}</button>
               <button
                 type="button"
                 className={settingsTab === 'legacy' ? 'active' : ''}
@@ -3234,9 +3380,13 @@ export default function ManagedAgentsPanel({
             {settingsTab === 'basic' ? (
               <form className="ma-settings-form" onSubmit={(e) => { e.preventDefault(); saveRules() }}>
                 <section className="ma-settings-section">
-                  <JellyColorPicker
-                    value={jellyColorDraft}
-                    onChange={setJellyColorDraft}
+                  <AvatarPicker
+                    color={jellyColorDraft}
+                    onColorChange={setJellyColorDraft}
+                    packId={avatarPackDraft.id}
+                    packVersion={avatarPackDraft.version}
+                    onPackChange={(id, version) => setAvatarPackDraft({ id, version })}
+                    authHeaders={authHeaders}
                     disabled={busy}
                     label={t('agentSettings.jellyColor')}
                     previewSize={64}
@@ -3248,39 +3398,36 @@ export default function ManagedAgentsPanel({
                     </label>
                     <label>
                       {t('agentSettings.jobRole')}
-                      <select value={jobRoleDraft} onChange={(e) => setJobRoleDraft(e.target.value)} disabled={busy}>
-                        <option value="">{t('agentSettings.jobRoleNone')}</option>
-                        {JOB_ROLES.map((role) => <option key={role.value} value={role.value}>{t(`agentSettings.role.${role.key}`)}</option>)}
-                      </select>
+                      <SettingsSelect
+                        value={jobRoleDraft}
+                        disabled={busy}
+                        ariaLabel={t('agentSettings.jobRole')}
+                        options={[{ value: '', label: t('agentSettings.jobRoleNone') }, ...JOB_ROLES.map((role) => ({ value: role.value, label: t(`agentSettings.role.${role.key}`) }))]}
+                        onChange={setJobRoleDraft}
+                      />
                     </label>
+                    <label>{t('agentSettings.preferredWorkDir')}<input value={preferredWorkDirDraft} onChange={(e) => setPreferredWorkDirDraft(e.target.value)} placeholder="/path/to/project" disabled={busy} /><small>{t('agentSettings.preferredWorkDirHint')}</small></label>
                     <label>
                       {t('agentSettings.contextWindow')}
-                      <select value={contextWindowDraft} onChange={(e) => setContextWindowDraft(Number(e.target.value))} disabled={busy}>
-                        <option value={262144}>256K</option>
-                        <option value={524288}>512K</option>
-                        <option value={1000000}>1M</option>
-                      </select>
+                      <SettingsSelect value={contextWindowDraft} disabled={busy} ariaLabel={t('agentSettings.contextWindow')} options={[{ value: 262144, label: '256K' }, { value: 524288, label: '512K' }, { value: 1000000, label: '1M' }]} onChange={(next) => setContextWindowDraft(Number(next))} />
                     </label>
                     <label>
                       {t('agentSettings.model')}
-                      <select
+                      <SettingsSelect
                         value={modelPick}
                         disabled={busy || modelCatalogLoading}
-                        onChange={(e) => {
-                          const v = e.target.value
+                        ariaLabel={t('agentSettings.model')}
+                        options={[
+                          { value: '', label: t('agentSettings.modelDefault') },
+                          ...(modelCatalog.items || []).map((item) => ({ value: item.id, label: compactModelOptionLabel(item) })),
+                          ...((modelCatalog.allow_custom !== false) ? [{ value: '__custom__', label: t('agentSettings.modelCustom') }] : []),
+                        ]}
+                        onChange={(v) => {
                           setModelPick(v)
                           if (v === '__custom__') return
                           setModelDraft(v)
                         }}
-                      >
-                        <option value="">{t('agentSettings.modelDefault')}</option>
-                        {(modelCatalog.items || []).map((it) => (
-                          <option key={it.id} value={it.id}>{compactModelOptionLabel(it)}</option>
-                        ))}
-                        {(modelCatalog.allow_custom !== false) ? (
-                          <option value="__custom__">{t('agentSettings.modelCustom')}</option>
-                        ) : null}
-                      </select>
+                      />
                     </label>
                     {modelPick === '__custom__' ? (
                       <label>
@@ -3375,6 +3522,8 @@ export default function ManagedAgentsPanel({
                   </button>
                 </div>
               </>
+            ) : settingsTab === 'mcp' ? (
+              <AgentMCPPanel key={selected.id} agentId={selected.id} authHeaders={authHeaders} onUnauthorized={onUnauthorized} />
             ) : (
               <div className="lm-mounts-panel">
                 <p className="ma-settings-tip">{t('agentSettings.legacyTip')}</p>
@@ -3544,16 +3693,16 @@ function AgentPolicyFields({ value, onChange, workspaces, disabled, authHeaders,
             {pickErr ? <p className="ma-ws-pick-err">{pickErr}</p> : null}
             <label>
               {t('agentSettings.authorizedDirs')}
-              <select
+              <SettingsSelect
                 value={workspaces.some((w) => w.path === v.workspace_path) ? v.workspace_path : ''}
                 disabled={disabled}
-                onChange={(e) => patch({ workspace_path: e.target.value })}
-              >
-                <option value="">{t('agentSettings.selectPlease')}</option>
-                {(workspaces || []).map((w) => (
-                  <option key={w.id || w.path} value={w.path}>{w.name || w.path}</option>
-                ))}
-              </select>
+                ariaLabel={t('agentSettings.authorizedDirs')}
+                options={[
+                  { value: '', label: t('agentSettings.selectPlease') },
+                  ...(workspaces || []).map((workspace) => ({ value: workspace.path, label: workspace.name || workspace.path })),
+                ]}
+                onChange={(next) => patch({ workspace_path: next })}
+              />
             </label>
             <label>
               {t('agentSettings.absPath')}
@@ -3579,11 +3728,12 @@ function AgentPolicyFields({ value, onChange, workspaces, disabled, authHeaders,
           <div className="ma-policy-sub ma-schedule">
             <label>
               {t('agentSettings.schedulePreset')}
-              <select
+              <SettingsSelect
                 value={v.schedule_preset || ''}
                 disabled={disabled}
-                onChange={(e) => {
-                  const id = e.target.value
+                ariaLabel={t('agentSettings.schedulePreset')}
+                options={SCHEDULE_PRESETS.map((preset) => ({ value: preset.id, label: t(`agentSettings.preset.${preset.labelKey}`) }))}
+                onChange={(id) => {
                   const p = SCHEDULE_PRESETS.find((x) => x.id === id)
                   const label = p ? t(`agentSettings.preset.${p.labelKey}`) : ''
                   patch({
@@ -3592,11 +3742,7 @@ function AgentPolicyFields({ value, onChange, workspaces, disabled, authHeaders,
                     schedule_label: id ? label : v.schedule_label,
                   })
                 }}
-              >
-                {SCHEDULE_PRESETS.map((p) => (
-                  <option key={p.id || 'custom'} value={p.id}>{t(`agentSettings.preset.${p.labelKey}`)}</option>
-                ))}
-              </select>
+              />
             </label>
             <label>
               {t('agentSettings.cron')}
@@ -3716,8 +3862,9 @@ function commandPreview(content, max = 72) {
 
 /** 聊天记录只随消息/运行态更新；输入框逐字变化不再重建整段历史 DOM。 */
 const ChatTranscriptRows = memo(function ChatTranscriptRows({
-  chatLog, loading, selected, selectedId, authHeaders, onOpenImage, onRestoreMessage, restoredMessageKeys,
+  chatLog, loading, selected, selectedId, authHeaders, onOpenImage, onRestoreMessage, restoredMessageKeys, leaderMode = false, onOpenTaskConversation,
 }) {
+  const { locale } = useLocale()
   const previousLogRef = useRef(chatLog)
   const commandNodesRef = useRef(new Map())
   useLayoutEffect(() => {
@@ -3732,12 +3879,26 @@ const ChatTranscriptRows = memo(function ChatTranscriptRows({
     })
   }, [chatLog, loading])
   const interruptedKeys = interruptedUserMessageKeys(chatLog)
-  return buildChatDisplayRows(chatLog, loading).map((row) => (
-    row.kind === 'process' ? (
+  return buildChatDisplayRows(chatLog, loading, { locale }).filter((row) => (
+    !leaderMode || row.kind === 'time' || (row.kind !== 'process' && ['user', 'assistant', 'system', 'status'].includes(row.m?.role))
+  )).map((row) => (
+    row.kind === 'time' ? (
+      <div
+        className="ma-chat-time-divider"
+        key={`${selectedId}-${row.key}`}
+        role="separator"
+        aria-label={`时间 ${row.label}`}
+      >
+        <span aria-hidden="true" />
+        <time dateTime={new Date(row.time).toISOString()}>{row.label}</time>
+        <span aria-hidden="true" />
+      </div>
+    ) : row.kind === 'process' ? (
       <ProcessFold
         key={`${selectedId}-${row.key}`}
         commands={row.cmds}
         summary={row.summary}
+        live={row.live}
         selectedId={selectedId}
         authHeaders={authHeaders}
       />
@@ -3748,14 +3909,16 @@ const ChatTranscriptRows = memo(function ChatTranscriptRows({
           if (node) commandNodesRef.current.set(row.key, node)
           else commandNodesRef.current.delete(row.key)
         } : undefined}
-        className={`msg ${row.m.role} ${row.m.decision === 'deny' ? 'cmd-denied' : ''} ${row.m.role === 'assistant' ? 'ma-flat' : ''} ${row.m.historyEntering ? 'ma-history-enter' : ''}`}
+		className={`msg ${row.m.role} ${row.m.decision === 'deny' ? 'cmd-denied' : ''} ${row.m.role === 'assistant' && !leaderMode ? 'ma-flat' : ''} ${row.m.historyEntering ? 'ma-history-enter' : ''} ${leaderMode && row.m.leaderFresh ? 'ma-leader-fresh' : ''} ${leaderMode && row.m.leaderStage === 'pending' ? 'ma-leader-pending' : ''}`}
       >
         <div className="msg-label">
           <span>
-            {row.m.role === 'invoke_quote' && (
+            {(row.m.role === 'assistant' || row.m.role === 'invoke_quote') && (
               <JellyAvatar
                 className="ma-msg-jelly"
                 color={resolveJellyColor(selected)}
+                packId={selected.avatar_pack_id}
+                packVersion={selected.avatar_pack_version}
                 size={16}
                 state={jellyStateFromAgent(selected)}
               />
@@ -3795,19 +3958,44 @@ const ChatTranscriptRows = memo(function ChatTranscriptRows({
             </div>
           </div>
         ) : row.m.role === 'system' ? (
-          <div className="ma-system-note">{row.m.content}</div>
+          leaderMode ? <div className="ma-timeline-assistant"><AgentMarkdown content={row.m.content || ''} agentId={selected.id} authHeaders={authHeaders} /></div>
+            : <div className="ma-system-note">{row.m.content}</div>
         ) : row.m.role === 'status' ? (
-          <div className="ma-status-snap"><pre>{row.m.content}</pre></div>
+          leaderMode ? <div className="ma-timeline-assistant"><AgentMarkdown content={row.m.content || ''} agentId={selected.id} authHeaders={authHeaders} /></div>
+            : <div className="ma-status-snap"><pre>{row.m.content}</pre></div>
         ) : row.m.role === 'invoke_quote' ? (
           <details className="ma-quote" open={false}>
             <summary>{row.m.calleeName || '同事'} 的结果</summary>
             <AgentMarkdown content={row.m.content || ''} agentId={selected.id} authHeaders={authHeaders} />
+            {leaderMode && row.m.leaderActionId ? (
+              <LeaderConfirmationCard actionId={row.m.leaderActionId} authHeaders={authHeaders} />
+            ) : null}
           </details>
         ) : row.m.role === 'invoke_divider' ? (
           <div className="ma-divider-msg">{row.m.content}</div>
         ) : row.m.role === 'assistant' ? (
           <div className="ma-timeline-assistant">
+            {!leaderMode && row.process ? (
+              <ProcessFold
+                commands={row.process.cmds}
+                summary={row.process.summary}
+                live={row.process.live}
+                selectedId={selectedId}
+                authHeaders={authHeaders}
+              />
+            ) : null}
             <AgentMarkdown content={row.m.content || ''} agentId={selected.id} authHeaders={authHeaders} />
+            {leaderMode && row.m.leaderActionId ? (
+              <LeaderConfirmationCard actionId={row.m.leaderActionId} authHeaders={authHeaders} />
+            ) : null}
+            {leaderMode && row.m.leaderTaskConversationId > 0 && row.m.leaderTaskAgentId > 0 && (
+              <button type="button" className="ma-leader-task-link" onClick={() => onOpenTaskConversation?.(row.m.leaderTaskAgentId, row.m.leaderTaskConversationId)}>
+                查看原对话 ↗
+              </button>
+            )}
+            {leaderMode && import.meta.env.DEV && row.m.leaderRequestId ? (
+              <LeaderRequestDiagnosticButton requestId={row.m.leaderRequestId} authHeaders={authHeaders} />
+            ) : null}
             {(row.m.attachments || []).length > 0 && (
               <ChatMessageImages attachments={row.m.attachments} onOpen={onOpenImage} />
             )}
@@ -3839,6 +4027,108 @@ const ChatTranscriptRows = memo(function ChatTranscriptRows({
     )
   ))
 }, sameChatTranscriptProps)
+
+/** 诊断入口只在开发构建显示；按请求读取持久阶段，不展示原始工具入参。 */
+function LeaderRequestDiagnosticButton({ requestId, authHeaders }) {
+  const [open, setOpen] = useState(false)
+  const [revision, setRevision] = useState(0)
+  const [diagnostics, setDiagnostics] = useState(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (!open) return undefined
+    const controller = new AbortController()
+    fetch(`${API}/admin/leader/requests/${encodeURIComponent(requestId)}?diagnostics=1`, {
+      headers: authHeaders(), signal: controller.signal,
+    })
+      .then(async (res) => {
+        const data = await res.json()
+        if (!res.ok) throw new Error(data.error || `诊断读取失败 (${res.status})`)
+        return data
+      })
+      .then((data) => { if (!controller.signal.aborted) setDiagnostics(data) })
+      .catch((err) => { if (!controller.signal.aborted) setError(err.message) })
+      .finally(() => { if (!controller.signal.aborted) setBusy(false) })
+    return () => controller.abort()
+  }, [open, revision, requestId, authHeaders])
+  useEffect(() => {
+    if (!open) return undefined
+    const closeOnEscape = (event) => { if (event.key === 'Escape') setOpen(false) }
+    document.addEventListener('keydown', closeOnEscape)
+    return () => document.removeEventListener('keydown', closeOnEscape)
+  }, [open])
+  const openDiagnostic = () => { setDiagnostics(null); setError(''); setBusy(true); setOpen(true) }
+  const refreshDiagnostic = () => { setError(''); setBusy(true); setRevision((value) => value + 1) }
+  return <>
+    <button type="button" className="ma-leader-diagnostic-trigger" onClick={openDiagnostic}>诊断</button>
+    {open && createPortal(
+      <div className="ma-leader-diagnostic-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false) }}>
+        <section className="ma-leader-diagnostic-dialog" role="dialog" aria-modal="true" aria-label="Leader 请求诊断">
+          <header><strong>请求诊断</strong><button type="button" onClick={() => setOpen(false)} aria-label="关闭诊断">×</button></header>
+          <p className="ma-leader-diagnostic-id">请求 ID：{requestId}</p>
+          {diagnostics && <>
+            <dl>
+              <div><dt>请求状态</dt><dd>{diagnostics.state || '未知'}</dd></div>
+              <div><dt>用户回复</dt><dd>{diagnostics.reply_status || '未知'}</dd></div>
+              <div><dt>当前／失败节点</dt><dd>{diagnostics.current_node || '未知'}</dd></div>
+              {diagnostics.action_status && <div><dt>调度动作</dt><dd>{diagnostics.action_status}</dd></div>}
+              {diagnostics.task_status && <div><dt>任务状态</dt><dd>{diagnostics.task_status}</dd></div>}
+            </dl>
+            {diagnostics.failure && <p className="ma-leader-diagnostic-failure" role="alert">失败原因：{diagnostics.failure}</p>}
+            <h4>工具节点</h4>
+            {diagnostics.tools?.length ? <ol>{diagnostics.tools.map((tool, index) => (
+              <li key={`${index}-${tool.name}`}><span>{tool.name}</span><span>{tool.status} · {tool.duration_ms}ms</span></li>
+            ))}</ol> : <p>暂无工具调用记录</p>}
+            {diagnostics.tools_truncated && <p>仅显示前 40 条记录</p>}
+          </>}
+          {busy && <p role="status">正在读取诊断…</p>}
+          {error && <p className="ma-leader-diagnostic-failure" role="alert">{error}</p>}
+          <footer><button type="button" onClick={refreshDiagnostic} disabled={busy}>刷新</button></footer>
+        </section>
+      </div>, document.body,
+    )}
+  </>
+}
+
+function LeaderConfirmationCard({ actionId, authHeaders }) {
+  const [card, setCard] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    fetch(`${API}/admin/leader/confirmations/${encodeURIComponent(actionId)}`, { headers: authHeaders() })
+      .then(async (res) => { if (!res.ok) throw new Error('确认请求不可用'); return res.json() })
+      .then((data) => { if (active) setCard(data) })
+      .catch((err) => { if (active) setError(err.message) })
+    return () => { active = false }
+  }, [actionId, authHeaders])
+
+  async function decide(approve) {
+    if (busy || card?.status !== 'pending') return
+    setBusy(true)
+    setError('')
+    try {
+      const res = await fetch(`${API}/admin/leader/confirmations/${encodeURIComponent(actionId)}/decision`, {
+        method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ decision: approve ? 'approve' : 'reject' }),
+      })
+      const data = await res.json()
+      if (data.id) setCard(data)
+      if (!res.ok && !data.id) throw new Error(data.error || '操作失败')
+    } catch (err) { setError(err.message) }
+    finally { setBusy(false) }
+  }
+
+  return <div className="ma-leader-confirm" role="group" aria-label="Leader 操作确认">
+    <span className="ma-leader-confirm-title">操作确认 · {card?.action || '读取中'}</span>
+    <p>{card?.summary || '正在核对当前状态…'}</p>
+    {card?.status === 'pending' ? <div className="ma-leader-confirm-actions">
+      <button type="button" disabled={busy} onClick={() => decide(false)}>拒绝</button>
+      <button type="button" disabled={busy} onClick={() => decide(true)}>确认执行</button>
+    </div> : <small role={card?.status === 'uncertain' ? 'alert' : undefined}>{card?.status === 'uncertain' ? `结果待核验：${card.error || '请核对目标状态，勿重复执行'}` : (card?.result || card?.error || (card?.status ? `状态：${card.status}` : ''))}</small>}
+    {error && <small role="alert">{error}</small>}
+  </div>
+}
 
 /** 命令框：运行中展开；回合结束后自动折叠（仍可点开）。审批卡用 startExpanded。 */
 function CmdBlock({ content, risk, meaning, decision, note, startExpanded = false, live = false }) {
@@ -3966,12 +4256,12 @@ function ThinkingFold({ text, live }) {
 }
 
 /** 历史执行过程默认只保留摘要；展开后按 50 条加载，折叠即卸载并释放。 */
-function ProcessFold({ commands, summary, selectedId, authHeaders }) {
+function ProcessFold({ commands, summary, live = false, selectedId, authHeaders }) {
   const { t } = useLocale()
   const localCommands = Array.isArray(commands) ? commands : []
   const remote = !!summary?.firstCommandId && !!summary?.lastCommandId
-  const [open, setOpen] = useState(false)
-  const [cmds, setCmds] = useState([])
+  const [open, setOpen] = useState(!!live)
+  const [cmds, setCmds] = useState(live && !remote ? localCommands : [])
   const [loading, setLoading] = useState(false)
   const [hasMore, setHasMore] = useState(false)
   const [error, setError] = useState('')
@@ -3979,6 +4269,7 @@ function ProcessFold({ commands, summary, selectedId, authHeaders }) {
   const anchorRef = useRef(null)
   const requestGenRef = useRef(0)
   const loadingRef = useRef(false)
+  const autoOpenedRef = useRef(!!live)
   const count = Number(summary?.commandCount) || localCommands.length
 
   useLayoutEffect(() => {
@@ -4028,6 +4319,29 @@ function ProcessFold({ commands, summary, selectedId, authHeaders }) {
     }
   }
 
+  useEffect(() => {
+    if (live) {
+      autoOpenedRef.current = true
+      setOpen(true)
+      if (remote) void loadCommands()
+      else setCmds(localCommands)
+      return
+    }
+    if (autoOpenedRef.current) {
+      autoOpenedRef.current = false
+      requestGenRef.current += 1
+      loadingRef.current = false
+      anchorRef.current = null
+      setOpen(false)
+      setCmds([])
+      setHasMore(false)
+      setLoading(false)
+      setError('')
+    }
+    // 仅在运行态变化时处理自动展开/收起；命令分页继续由 onToggle 管理。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live])
+
   function onToggle(event) {
     const nextOpen = event.currentTarget.open
     setOpen(nextOpen)
@@ -4056,6 +4370,7 @@ function ProcessFold({ commands, summary, selectedId, authHeaders }) {
   return (
     <details
       className={`ma-think-fold ma-process-fold${summary?.historyEntering ? ' ma-history-enter' : ''}`}
+      open={open}
       onToggle={onToggle}
     >
       <summary>
@@ -4082,7 +4397,7 @@ function ProcessFold({ commands, summary, selectedId, authHeaders }) {
                     risk={m.risk}
                     meaning={m.meaning}
                     note={m.note}
-                    live={false}
+                    live={live}
                   />
                 </div>
               </div>
@@ -4096,7 +4411,16 @@ function ProcessFold({ commands, summary, selectedId, authHeaders }) {
 }
 
 /** 运行态：水母 + 任务文案；有思考正文时折叠按钮就在这一行 */
-function RunStatus({ interrupting, runSec, taskTokens, phase = '', jellyColor = 'blue', thinking = '' }) {
+function RunStatus({
+  interrupting,
+  runSec,
+  taskTokens,
+  phase = '',
+  jellyColor = 'blue',
+  avatarPackId = '',
+  avatarPackVersion = 0,
+  thinking = '',
+}) {
   const { locale, t } = useLocale()
   const phrases = THINKING_PHRASES[locale] || THINKING_PHRASES['zh-CN']
   const [phraseIdx, setPhraseIdx] = useState(0)
@@ -4121,6 +4445,8 @@ function RunStatus({ interrupting, runSec, taskTokens, phase = '', jellyColor = 
       <JellyAvatar
         className="ma-thinking-jelly"
         color={jellyColor}
+        packId={avatarPackId}
+        packVersion={avatarPackVersion}
         size={18}
         state={jellyStateFromRunningPhase(phase)}
       />

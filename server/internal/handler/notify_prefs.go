@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"strings"
 
-	"atolla/server/internal/store"
 	"github.com/gin-gonic/gin"
 )
 
@@ -20,12 +19,30 @@ func (h *Handler) AdminNotifyPrefsGet(c *gin.Context) {
 
 // AdminNotifyPrefsPut 保存完成通知与命令审批通知开关。
 func (h *Handler) AdminNotifyPrefsPut(c *gin.Context) {
-	var body store.NotifyPrefs
+	var body struct {
+		TaskDone     *bool `json:"task_done"`
+		Permission   *bool `json:"permission"`
+		CLICompleted *bool `json:"cli_completed"`
+	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
-	if err := h.svc.SaveNotifyPrefs(c.Request.Context(), body); err != nil {
+	prefs, err := h.svc.GetNotifyPrefs(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if body.TaskDone != nil {
+		prefs.TaskDone = *body.TaskDone
+	}
+	if body.Permission != nil {
+		prefs.Permission = *body.Permission
+	}
+	if body.CLICompleted != nil {
+		prefs.CLICompleted = *body.CLICompleted
+	}
+	if err := h.svc.SaveNotifyPrefs(c.Request.Context(), prefs); err != nil {
 		status := http.StatusInternalServerError
 		if strings.Contains(err.Error(), "Bark 验证") {
 			status = http.StatusBadRequest
@@ -33,9 +50,9 @@ func (h *Handler) AdminNotifyPrefsPut(c *gin.Context) {
 		c.JSON(status, gin.H{"error": err.Error()})
 		return
 	}
-	prefs, err := h.svc.GetNotifyPrefs(c.Request.Context())
+	prefs, err = h.svc.GetNotifyPrefs(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusOK, body)
+		c.JSON(http.StatusOK, prefs)
 		return
 	}
 	c.JSON(http.StatusOK, prefs)

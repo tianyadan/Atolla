@@ -1,16 +1,16 @@
 import AppIntents
 
 struct AskReceptionistIntent: AppIntent {
-    static let title: LocalizedStringResource = "询问前台助理"
-    static let description = IntentDescription("通过 Atolla 的 Receptionist 回答问题。")
+    static let title: LocalizedStringResource = "询问数字员工"
+    static let description = IntentDescription("通过 Atolla 中为 Siri 指定的数字员工回答问题。")
     static let openAppWhenRun = false
     static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
-    @Parameter(title: "问题", requestValueDialog: "你想问前台助理什么？")
+    @Parameter(title: "问题", requestValueDialog: "你想问数字员工什么？")
     var question: String
 
     static var parameterSummary: some ParameterSummary {
-        Summary("询问前台助理 \(\.$question)")
+        Summary("询问数字员工 \(\.$question)")
     }
 
     func perform() async -> some IntentResult & ProvidesDialog {
@@ -24,7 +24,7 @@ struct AskReceptionistIntent: AppIntent {
             return .result(dialog: "\(reply.speechText ?? "问题已提交，请稍后打开 Atolla 查看。")")
         } catch {
             let message = (error as? LocalizedError)?.errorDescription
-                ?? "暂时无法询问前台助理，请稍后重试。"
+                ?? "暂时无法询问数字员工，请稍后重试。"
             return .result(dialog: "\(message)")
         }
     }

@@ -7,7 +7,19 @@ const ENGINE_USAGE_ID = { agent: 'cursor', cursor: 'cursor', codex: 'codex', cla
 function clampPercent(value) {
   const parsed = Number(value)
   if (!Number.isFinite(parsed)) return 0
-  return Math.max(0, Math.min(100, Math.round(parsed)))
+  return Math.max(0, Math.min(100, parsed))
+}
+
+function usagePercentValue(item) {
+  if (item?.used_percent_exact !== undefined && item?.used_percent_exact !== null) {
+    return clampPercent(item.used_percent_exact)
+  }
+  return clampPercent(item?.used_percent)
+}
+
+function formatUsagePercent(value) {
+  const percent = clampPercent(value)
+  return `${new Intl.NumberFormat('zh-CN', { maximumFractionDigits: percent < 1 ? 3 : 1 }).format(percent)}%`
 }
 
 function usageTone(percent) {
@@ -45,6 +57,7 @@ function formatResetAt(value) {
 function localizedWindowLabel(item, t) {
   const kind = String(item?.kind || '')
   const label = String(item?.label || '')
+  if (kind === 'cursor_total' || label === '全部用量') return t('usage.total')
   if (kind === 'monthly' || label === '月度') return t('usage.monthly')
   if (/auto/i.test(`${kind} ${label}`) || label === 'Auto 模型') return t('usage.auto')
   return label || kind
@@ -54,17 +67,10 @@ function localizedWindowHint(item, t) {
   const kind = String(item?.kind || '')
   const label = String(item?.label || '')
   const hint = String(item?.hint || '')
+  if (kind === 'cursor_total' || label === '全部用量') return t('usage.hint.total')
   if (kind === 'monthly' || label === '月度' || hint.includes('账单周期')) return t('usage.hint.monthly')
   if (/auto/i.test(`${kind} ${label}`) || hint.includes('Auto')) return t('usage.hint.auto')
   return hint
-}
-
-function resetDescription(item, t) {
-  const resetAt = formatResetAt(item?.resets_at)
-  if (!resetAt) return item?.reset_hint || ''
-  return item?.kind === 'weekly' || /7\s*天/.test(item?.label || '')
-    ? t('usage.resetWeekly', { time: resetAt })
-    : t('usage.resetNext', { time: resetAt })
 }
 
 /** 新版对话顶部的当前引擎额度入口。服务端已有 5 分钟聚合缓存，避免频繁请求外部服务。 */
@@ -113,7 +119,15 @@ export default function EngineUsageChip({ engine, authHeaders, onUnauthorized, a
 
   const windows = usage?.ok && Array.isArray(usage.windows) ? usage.windows : []
   const primary = selectPrimaryWindow(engineId, windows)
-  const percent = primary ? clampPercent(primary.used_percent) : 0
+  const percent = primary ? usagePercentValue(primary) : 0
+  const detailWindows = engineId === 'cursor'
+    ? windows.filter((item) => ['cursor_auto', 'cursor_total'].includes(item?.kind))
+    : (primary ? [primary] : [])
+  const cursorTotal = engineId === 'cursor'
+    ? detailWindows.find((item) => item?.kind === 'cursor_total')
+    : null
+  const updatedAt = formatResetAt(cachedAt)
+  const resetsAt = formatResetAt(primary?.resets_at)
   if (!engineId) return null
 
   const primaryLabel = primary
@@ -132,7 +146,7 @@ export default function EngineUsageChip({ engine, authHeaders, onUnauthorized, a
     >
       <button
         type="button"
-        className={`ma-engine-usage-chip${primary ? '' : ' is-unavailable'}`}
+        className={`ma-engine-usage-chip${primary ? '' : ' is-unavailable'}${cursorTotal ? ' is-cursor-dual' : ''}`}
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         aria-haspopup="dialog"
@@ -145,7 +159,13 @@ export default function EngineUsageChip({ engine, authHeaders, onUnauthorized, a
         <span className="ma-engine-usage-track" aria-hidden="true">
           <i className={`tone-${usageTone(percent)}`} style={{ width: `${percent}%` }} />
         </span>
-        <strong>{primary ? `${percent}%` : '—'}</strong>
+        <strong>{primary ? formatUsagePercent(percent) : '—'}</strong>
+        {cursorTotal ? (
+          <span className="ma-engine-usage-secondary">
+            <em>{localizedWindowLabel(cursorTotal, t)}</em>
+            <strong>{formatUsagePercent(usagePercentValue(cursorTotal))}</strong>
+          </span>
+        ) : null}
       </button>
 
       {open && (
@@ -162,34 +182,37 @@ export default function EngineUsageChip({ engine, authHeaders, onUnauthorized, a
               <button type="button" onClick={() => setOpen(false)} aria-label={t('usage.close')}>×</button>
             </div>
           </div>
-          {windows.length > 0 ? (
-            <ul className="ma-engine-usage-list">
-              {windows.map((item) => {
-                const itemPercent = clampPercent(item.used_percent)
-                const hint = localizedWindowHint(item, t)
-                const reset = resetDescription(item, t)
-                return (
-                  <li key={`${item.kind}-${item.label}`}>
-                    <div>
-                      <strong>{localizedWindowLabel(item, t)}</strong>
-                      <span>{t('usage.used', { pct: itemPercent })}</span>
+          {primary ? (
+            <div className="ma-engine-usage-summary">
+              <div className="ma-engine-usage-windows">
+                {(detailWindows.length > 0 ? detailWindows : [primary]).map((item) => {
+                  const itemPercent = usagePercentValue(item)
+                  return (
+                    <div className="ma-engine-usage-window" key={`${item.kind}-${item.label}`}>
+                      <div className="ma-engine-usage-summary-head">
+                        <span>{localizedWindowLabel(item, t)}</span>
+                        <strong>{formatUsagePercent(itemPercent)}</strong>
+                      </div>
+                      <span className="ma-engine-usage-track is-large" aria-hidden="true">
+                        <i className={`tone-${usageTone(itemPercent)}`} style={{ width: `${itemPercent}%` }} />
+                      </span>
                     </div>
-                    <span className="ma-engine-usage-track is-large"><i className={`tone-${usageTone(itemPercent)}`} style={{ width: `${itemPercent}%` }} /></span>
-                    {(hint || reset) && <small>{[hint, reset].filter(Boolean).join(' · ')}</small>}
-                  </li>
-                )
-              })}
-            </ul>
+                  )
+                })}
+              </div>
+              <dl>
+                <div>
+                  <dt>{t('usage.updatedLabel')}</dt>
+                  <dd>{updatedAt || '—'}</dd>
+                </div>
+                <div>
+                  <dt>{t('usage.resetLabel')}</dt>
+                  <dd>{resetsAt || primary.reset_hint || '—'}</dd>
+                </div>
+              </dl>
+            </div>
           ) : (
             <p className="ma-engine-usage-empty">{usage?.error || (!usage ? t('usage.loading') : t('usage.empty'))}</p>
-          )}
-          {(usage?.source || cachedAt) && (
-            <p className="ma-engine-usage-source">
-              {usage?.source ? t('usage.source', { source: usage.source }) : ''}
-              {cachedAt
-                ? `${usage?.source ? ' · ' : ''}${t('usage.updatedAt', { time: formatResetAt(cachedAt) })}`
-                : ''}
-            </p>
           )}
         </section>
       )}

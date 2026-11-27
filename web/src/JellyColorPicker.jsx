@@ -2,6 +2,8 @@ import { useState } from 'react'
 import JellyAvatar from './JellyAvatar.jsx'
 import { JELLY_COLORS } from './jellyColor.js'
 import { useLocale } from './i18n/useLocale.js'
+import { isAvatarOptionSelected } from './avatarPacks.js'
+import SettingsSelect from './SettingsSelect.jsx'
 
 /** Color id list for aria / title i18n keys (`agentSettings.jelly.*`) */
 export const JELLY_COLOR_IDS = [
@@ -47,6 +49,8 @@ export const JELLY_PREVIEW_ACTIONS = [
  * @param {{
  *   value: string,
  *   onChange: (color: string) => void,
+ *   packId?: string,
+ *   packVersion?: number,
  *   disabled?: boolean,
  *   label?: string,
  *   showPreview?: boolean,
@@ -57,6 +61,8 @@ export const JELLY_PREVIEW_ACTIONS = [
 export default function JellyColorPicker({
   value,
   onChange,
+  packId = '',
+  packVersion = 0,
   disabled = false,
   label,
   showPreview = true,
@@ -66,35 +72,40 @@ export default function JellyColorPicker({
   const { t } = useLocale()
   const colorLabel = label || t('agentSettings.jellyColor')
   const [previewAction, setPreviewAction] = useState('idle')
+  const [colorsExpanded, setColorsExpanded] = useState(false)
+  // 折叠时仍保留当前颜色，避免选中项在“更多”中消失。
+  const defaultColors = JELLY_COLORS.slice(0, 6)
+  const visibleColors = colorsExpanded
+    ? JELLY_COLORS
+    : (defaultColors.includes(value) ? defaultColors : [...defaultColors.slice(0, 5), value])
 
   return (
     <div className="jelly-color-picker">
       {showPreview ? (
         <div className="jelly-color-picker-preview">
-          <JellyAvatar color={value} size={previewSize} state={previewAction} />
+          <JellyAvatar color={value} packId={packId} packVersion={packVersion} size={previewSize} state={previewAction} />
           {showActions ? (
-            <label className="jelly-color-picker-action">
+            <div className="jelly-color-picker-action">
               <span>{t('agentSettings.actionPreview')}</span>
-              <select
+              <SettingsSelect
                 value={previewAction}
                 disabled={disabled}
-                aria-label={t('agentSettings.actionPreview')}
-                onChange={(e) => setPreviewAction(e.target.value)}
-              >
-                {JELLY_PREVIEW_ACTIONS.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+                ariaLabel={t('agentSettings.actionPreview')}
+                options={JELLY_PREVIEW_ACTIONS.map((action) => ({ value: action.id, label: action.label }))}
+                onChange={setPreviewAction}
+                className="settings-select-compact"
+              />
+            </div>
           ) : null}
         </div>
       ) : null}
       <span className="jelly-color-picker-label">{colorLabel}</span>
       <div className="jelly-color-picker-row" role="radiogroup" aria-label={colorLabel}>
-        {JELLY_COLORS.map((c) => {
-          const selected = value === c
+        {visibleColors.map((c) => {
+          const selected = isAvatarOptionSelected(
+            { type: 'system', color: c },
+            { color: value, packId, packVersion },
+          )
           const name = t(`agentSettings.jelly.${c}`)
           return (
             <button
@@ -112,6 +123,15 @@ export default function JellyColorPicker({
             </button>
           )
         })}
+        <button
+          type="button"
+          className="jelly-color-more"
+          disabled={disabled}
+          aria-expanded={colorsExpanded}
+          onClick={() => setColorsExpanded((current) => !current)}
+        >
+          {colorsExpanded ? t('agentSettings.jellyLess') : t('agentSettings.jellyMore')}
+        </button>
       </div>
     </div>
   )

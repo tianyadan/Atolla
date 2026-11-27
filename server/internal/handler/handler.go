@@ -32,7 +32,7 @@ func (h *Handler) clientIP(c *gin.Context) string {
 	return c.ClientIP()
 }
 
-// Register 挂载路由。公开对话接口与需 JWT 的管理接口分组。
+// Register 挂载路由。管理员工作台接口使用 JWT；外部 Agent 上报接口保持公开。
 func (h *Handler) Register(r *gin.Engine) {
 	api := r.Group("/api")
 	{
@@ -45,6 +45,7 @@ func (h *Handler) Register(r *gin.Engine) {
 		api.GET("/setup/status", h.SetupStatus)
 		api.GET("/setup/db-status", h.SetupDBStatus)
 		api.POST("/setup/db-choose", h.SetupDBChoose)
+		api.POST("/internal/cli-hooks/events", h.CLIHookEvent)
 
 		// 公开:对话必需（旧首页接口保留兼容）
 		api.POST("/question", h.Question)
@@ -52,16 +53,7 @@ func (h *Handler) Register(r *gin.Engine) {
 		api.POST("/conversations/:id/compress", h.ConversationCompress)
 		api.GET("/workspaces", h.Workspaces)
 
-		// 公开:前台助理 + 访客登记
-		api.GET("/public/receptionist", h.PublicReceptionist)
-		api.GET("/public/visitor/me", h.PublicVisitorMe)
-		api.POST("/public/visitor/register", h.PublicVisitorRegister)
-		api.GET("/public/messages", h.PublicVisitorMessages)
-		api.POST("/public/conversations/new", h.PublicNewConversation)
-		api.POST("/public/ask", h.PublicAsk)
-		api.POST("/public/chat-images", h.PublicChatImageUpload)
 		api.GET("/chat-images/:name", h.ServeChatImage)
-		api.GET("/public/context", h.PublicContext)
 		// 多 Agent 上报/查询保持公开(外部 agent 经 curl 调用)
 		api.POST("/agents/tasks", h.AgentTaskReport)
 		api.GET("/agents/tasks", h.AgentTaskList)
@@ -79,6 +71,7 @@ func (h *Handler) Register(r *gin.Engine) {
 			adm.GET("/admin/agent-audit/tools", h.AdminAgentAuditTools)
 			adm.GET("/admin/agent-audit/errors", h.AdminAgentAuditErrors)
 			adm.GET("/admin/agent-audit/latest", h.AdminAgentAuditLatest)
+			adm.GET("/admin/leader-dispatch-audits", h.AdminLeaderDispatchAudits)
 			adm.GET("/admin/profile/token-usage", h.AdminProfileTokenUsage)
 			adm.GET("/commands", h.Commands)
 			adm.GET("/stats", h.Stats)
@@ -100,16 +93,33 @@ func (h *Handler) Register(r *gin.Engine) {
 			adm.DELETE("/admin/agents/:id", h.AdminAgentsDelete)
 			adm.POST("/admin/agents/:id/dismiss", h.AdminAgentsDismiss)
 			adm.POST("/admin/agents/batch-delete", h.AdminAgentsBatchDelete)
+			adm.GET("/admin/avatar-packs", h.AdminAvatarPacksList)
+			adm.GET("/admin/avatar-packs/prompt", h.AdminAvatarPackPrompt)
+			adm.GET("/admin/avatar-packs/template", h.AdminAvatarPackTemplate)
+			adm.POST("/admin/avatar-packs/import", h.AdminAvatarPackImport)
+			adm.POST("/admin/avatar-packs/import/:token/confirm", h.AdminAvatarPackConfirm)
+			adm.DELETE("/admin/avatar-packs/import/:token", h.AdminAvatarPackDiscard)
+			adm.PATCH("/admin/avatar-packs/:packId", h.AdminAvatarPackUpdate)
+			adm.POST("/admin/avatar-packs/:packId/replace", h.AdminAvatarPackReplace)
+			adm.POST("/admin/avatar-packs/:packId/retry-sync", h.AdminAvatarPackRetrySync)
+			adm.DELETE("/admin/avatar-packs/:packId", h.AdminAvatarPackDelete)
+			adm.GET("/admin/avatar-packs/:packId/:version/:asset", h.AdminAvatarPackSprite)
 
 			adm.GET("/admin/legacy-memories/sections", h.AdminLegacyMemorySections)
 			adm.GET("/admin/legacy-memories", h.AdminLegacyMemoryList)
 			adm.GET("/admin/legacy-memories/:id", h.AdminLegacyMemoryGet)
 			adm.PATCH("/admin/legacy-memories/:id", h.AdminLegacyMemoryUpdate)
+			adm.DELETE("/admin/legacy-memories/:id", h.AdminLegacyMemoryDelete)
 			adm.POST("/admin/legacy-memories/:id/retry", h.AdminLegacyMemoryRetry)
 			adm.POST("/admin/legacy-memories/:id/claim", h.AdminLegacyMemoryClaim)
 			adm.GET("/admin/agents/:id/legacy-mounts", h.AdminAgentLegacyMounts)
-			adm.POST("/admin/agents/:id/receptionist", h.AdminAgentsSetReceptionist)
-			adm.DELETE("/admin/agents/:id/receptionist", h.AdminAgentsClearReceptionist)
+			adm.GET("/admin/siri-agent", h.AdminSiriAgentGet)
+			adm.PUT("/admin/siri-agent", h.AdminSiriAgentPut)
+			adm.GET("/admin/leader-agent", h.AdminLeaderAgentGet)
+			adm.PUT("/admin/leader-agent", h.AdminLeaderAgentPut)
+			adm.GET("/admin/leader/confirmations/:id", h.AdminLeaderConfirmationGet)
+			adm.GET("/admin/leader/requests/:id", h.AdminLeaderRequestProgress)
+			adm.POST("/admin/leader/confirmations/:id/decision", h.AdminLeaderConfirmationDecision)
 			adm.GET("/admin/agents/:id/messages", h.AdminAgentsMessages)
 			adm.GET("/admin/agents/:id/timeline", h.AdminAgentsTimeline)
 			adm.GET("/admin/agents/:id/process-commands", h.AdminAgentsProcessCommands)
@@ -126,6 +136,8 @@ func (h *Handler) Register(r *gin.Engine) {
 			adm.POST("/admin/agents/:id/task-queue/continue", h.AdminAgentTaskQueueContinue)
 			adm.POST("/admin/agents/:id/task-queue/clear-done", h.AdminAgentTaskQueueClearDone)
 			adm.POST("/admin/agents/:id/task-queue/:taskId/cancel", h.AdminAgentTaskQueueCancel)
+			adm.POST("/admin/agents/:id/task-queue/:taskId/next", h.AdminAgentTaskQueueNext)
+			adm.POST("/admin/agents/:id/task-queue/:taskId/resume-from-history", h.AdminAgentTaskQueueResumeFromHistory)
 			adm.POST("/admin/agents/:id/task-queue/:taskId/update", h.AdminAgentTaskQueueUpdate)
 			adm.POST("/admin/agents/:id/mark-read", h.AdminAgentsMarkRead)
 			adm.POST("/admin/agents/:id/ensure-conversation", h.AdminAgentsEnsureConversation)
@@ -151,6 +163,9 @@ func (h *Handler) Register(r *gin.Engine) {
 			adm.POST("/admin/agents/:id/skills/install", h.AdminAgentSkillsInstall)
 			adm.PATCH("/admin/agents/:id/skills/:skillId", h.AdminAgentSkillsUpdate)
 			adm.DELETE("/admin/agents/:id/skills/:skillId", h.AdminAgentSkillsUninstall)
+			adm.GET("/admin/agents/:id/mcps", h.AdminAgentMCPsList)
+			adm.PATCH("/admin/agents/:id/mcps/:key", h.AdminAgentMCPUpdate)
+			adm.DELETE("/admin/agents/:id/mcps/:key", h.AdminAgentMCPRemove)
 
 			adm.GET("/admin/browser-use", h.AdminBrowserUseStatus)
 			adm.POST("/admin/browser-use/ensure", h.AdminBrowserUseEnsure)
@@ -173,6 +188,11 @@ func (h *Handler) Register(r *gin.Engine) {
 			adm.PUT("/admin/notify-prefs", h.AdminNotifyPrefsPut)
 			adm.POST("/admin/notify-prefs/verify/send", h.AdminNotifyBarkVerifySend)
 			adm.POST("/admin/notify-prefs/verify/confirm", h.AdminNotifyBarkVerifyConfirm)
+			adm.GET("/admin/cli-hooks", h.AdminCLIHooksList)
+			adm.POST("/admin/cli-hooks/detect", h.AdminCLIHooksDetect)
+			adm.PUT("/admin/cli-hooks/:provider", h.AdminCLIHookPut)
+			adm.POST("/admin/cli-hooks/:provider/repair", h.AdminCLIHookRepair)
+			adm.POST("/admin/cli-hooks/:provider/test", h.AdminCLIHookTest)
 
 			adm.GET("/admin/plugins/github-idea", h.AdminGitHubIdeaGet)
 			adm.PUT("/admin/plugins/github-idea", h.AdminGitHubIdeaPut)
@@ -197,9 +217,6 @@ func (h *Handler) Register(r *gin.Engine) {
 			adm.POST("/admin/jevos/settings/uninstall", h.AdminJevosSettingsUninstall)
 			adm.PUT("/admin/jevos/settings", h.AdminJevosSettingsPut)
 
-			adm.GET("/admin/network-allowlist", h.AdminNetworkAllowlistGet)
-			adm.PUT("/admin/network-allowlist", h.AdminNetworkAllowlistPut)
-			adm.POST("/admin/network-allowlist/sync", h.AdminNetworkAllowlistSync)
 			adm.POST("/admin/pick-directory", h.AdminPickDirectory)
 
 			adm.GET("/admin/remote-relay/config", h.AdminRemoteRelayConfigGet)
@@ -222,10 +239,6 @@ func (h *Handler) Register(r *gin.Engine) {
 			adm.POST("/admin/remote-relay/upgrade", h.AdminRemoteRelayUpgrade)
 			adm.GET("/admin/remote-relay/deploy-job/:id/stream", h.AdminRemoteRelayDeployJobStream)
 
-			adm.GET("/admin/ios-app/info", h.AdminIOSAppInfo)
-			adm.GET("/admin/ios-app/builds", h.AdminIOSAppBuildHistory)
-			adm.POST("/admin/ios-app/build-and-run", h.AdminIOSAppBuildAndRun)
-			adm.GET("/admin/ios-app/build-job/:id/stream", h.AdminIOSAppBuildJobStream)
 			adm.GET("/admin/db-clients", h.AdminDBClients)
 			adm.GET("/admin/agents/:id/db-sources", h.AdminAgentDBSourcesList)
 			adm.POST("/admin/agents/:id/db-sources", h.AdminAgentDBSourcesCreate)

@@ -29,10 +29,11 @@ type WarmRuntime struct {
 }
 
 type warmWorker struct {
-	convID int64
-	model  string // 启动时 --model；切换模型时重建进程
-	cmd    *exec.Cmd
-	stdin  interface {
+	convID         int64
+	model          string // 启动时 --model；切换模型时重建进程
+	mcpFingerprint string // Agent MCP 策略变更后重建保温进程
+	cmd            *exec.Cmd
+	stdin          interface {
 		Write([]byte) (int, error)
 		Close() error
 	}
@@ -87,7 +88,7 @@ func (r *WarmRuntime) Close() {
 // model 变更时丢弃旧保温进程并重建。
 func (r *WarmRuntime) Ask(ctx context.Context, dir, systemPrompt, question, history string, onChunk func(string), timeout time.Duration, hook HookSpec, onActivity ActivityFn, onMeta MetaFn, onPhase PhaseFn, resumeSession string, images []ImagePart, model string) (string, int, error) {
 	start := time.Now()
-	w, err := r.worker(hook.ConvID, dir, systemPrompt, hook, resumeSession, model)
+	w, err := r.worker(ctx, hook.ConvID, dir, systemPrompt, hook, resumeSession, model)
 	if err != nil {
 		return "", 0, err
 	}
@@ -185,15 +186,16 @@ func (r *WarmRuntime) Ask(ctx context.Context, dir, systemPrompt, question, hist
 	}
 }
 
-func (r *WarmRuntime) worker(convID int64, dir, systemPrompt string, hook HookSpec, resumeSession, model string) (*warmWorker, error) {
+func (r *WarmRuntime) worker(ctx context.Context, convID int64, dir, systemPrompt string, hook HookSpec, resumeSession, model string) (*warmWorker, error) {
 	model = strings.TrimSpace(model)
+	mcpFingerprint := MCPRuntimeFromContext(ctx).Fingerprint
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
 		return nil, fmt.Errorf("warm runtime closed")
 	}
 	if w := r.workers[convID]; w != nil {
-		if w.model == model {
+		if w.model == model && w.mcpFingerprint == mcpFingerprint {
 			w.users++
 			r.mu.Unlock()
 			return w, nil
@@ -220,6 +222,7 @@ func (r *WarmRuntime) worker(convID int64, dir, systemPrompt string, hook HookSp
 	if st := hook.Settings(); st != "" {
 		args = append(args, "--settings", st)
 	}
+	args = appendClaudeMCPArgs(ctx, args)
 	if systemPrompt != "" {
 		args = append(args, "--append-system-prompt", systemPrompt)
 	}
@@ -242,7 +245,7 @@ func (r *WarmRuntime) worker(convID int64, dir, systemPrompt string, hook HookSp
 		return nil, err
 	}
 	pgid, _ := syscall.Getpgid(cmd.Process.Pid)
-	w := &warmWorker{convID: convID, model: model, cmd: cmd, stdin: stdin, lines: make(chan []byte, 128), done: make(chan error, 1), users: 1, lastUsed: time.Now(), pgid: pgid}
+	w := &warmWorker{convID: convID, model: model, mcpFingerprint: mcpFingerprint, cmd: cmd, stdin: stdin, lines: make(chan []byte, 128), done: make(chan error, 1), users: 1, lastUsed: time.Now(), pgid: pgid}
 	go func() {
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -374,7 +377,8 @@ func processGroupRSSKB(pgid int) int64 {
 // CLIChildEnv 明确关闭各 CLI 的自动更新；Atolla 只允许人工安装锁定版本。
 func CLIChildEnv(base []string, engine string) []string {
 	env := append([]string(nil), base...)
-	env = append(env, "NO_UPDATE_NOTIFIER=1")
+	// 平台托管任务的完成由 Atolla 生命周期负责，CLI Stop Hook 只记录健康事件，避免重复 Bark。
+	env = append(env, "NO_UPDATE_NOTIFIER=1", "ATOLLA_MANAGED_RUN=1")
 	switch strings.ToLower(strings.TrimSpace(engine)) {
 	case "claude":
 		env = append(env, "DISABLE_AUTOUPDATER=1", "DISABLE_UPDATES=1")

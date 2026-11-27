@@ -24,11 +24,12 @@ type EngineUsage struct {
 
 // UsageWindow 一条滚动或账单周期限额。
 type UsageWindow struct {
-	Kind          string `json:"kind"`
-	Label         string `json:"label"`
-	Hint          string `json:"hint"`
-	UsedPercent   int    `json:"used_percent"`
-	WindowMinutes int    `json:"window_minutes"`
-	ResetsAt      string `json:"resets_at"`
-	ResetHint     string `json:"reset_hint"`
+	Kind             string  `json:"kind"`
+	Label            string  `json:"label"`
+	Hint             string  `json:"hint"`
+	UsedPercent      int     `json:"used_percent"`
+	UsedPercentExact float64 `json:"used_percent_exact,omitempty"`
+	WindowMinutes    int     `json:"window_minutes"`
+	ResetsAt         string  `json:"resets_at"`
+	ResetHint        string  `json:"reset_hint"`
 }

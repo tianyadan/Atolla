@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"atolla/server/config"
 	"atolla/server/internal/auth"
 	"atolla/server/internal/handler"
+	"atolla/server/internal/leaderbridge"
 	"atolla/server/internal/service"
 	"atolla/server/internal/store"
 )
@@ -99,6 +101,13 @@ func redactDSN(driver, dsn string) string {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--leader-mcp" {
+		if err := leaderbridge.Main(); err != nil {
+			log.Printf("leader tool bridge: %v", err)
+			os.Exit(1)
+		}
+		return
+	}
 	cfg := config.Load()
 
 	st, err := store.NewWithDriver(cfg.DBDriver, cfg.DBDSN)

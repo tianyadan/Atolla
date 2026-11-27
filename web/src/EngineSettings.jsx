@@ -19,7 +19,16 @@ let usageMem = {
 function clampPct(n) {
   const v = Number(n)
   if (!Number.isFinite(v)) return 0
-  return Math.max(0, Math.min(100, Math.round(v)))
+  return Math.max(0, Math.min(100, v))
+}
+
+function usagePct(window) {
+  return clampPct(window?.used_percent_exact ?? window?.used_percent)
+}
+
+function formatPct(value) {
+  const pct = clampPct(value)
+  return new Intl.NumberFormat('zh-CN', { maximumFractionDigits: pct < 1 ? 3 : 1 }).format(pct)
 }
 
 /** 进度条填充色：越高越偏警示。 */
@@ -150,12 +159,12 @@ export default function EngineSettings({ authHeaders, onUnauthorized, active }) 
               <div className="engine-usage-stack">
                 {windows.length > 0 ? (
                   windows.map((w) => {
-                    const pct = clampPct(w.used_percent)
+                    const pct = usagePct(w)
                     return (
                       <div key={`${e.id}-${w.kind}-${w.label}`} className="engine-usage-row">
                         <div className="engine-usage-meta">
                           <em className="engine-usage-tag">{w.label || w.kind}</em>
-                          <em className="engine-usage-tag is-muted">{pct}%</em>
+                          <em className="engine-usage-tag is-muted">{formatPct(pct)}%</em>
                         </div>
                         <div className="engine-usage-bar" title={w.hint || w.label}>
                           <div className={`engine-usage-fill tone-${barTone(pct)}`} style={{ width: `${pct}%` }} />
@@ -205,12 +214,12 @@ export default function EngineSettings({ authHeaders, onUnauthorized, active }) 
             {detailUsage?.ok && (detailUsage.windows || []).length > 0 ? (
               <ul className="engine-usage-detail-list">
                 {(detailUsage.windows || []).map((w) => {
-                  const pct = clampPct(w.used_percent)
+                  const pct = usagePct(w)
                   return (
                     <li key={`${w.kind}-${w.label}`}>
                       <div className="engine-usage-detail-head">
                         <strong>{w.label || w.kind}</strong>
-                        <span>{t('settings.engine.usedPct', { pct })}</span>
+                        <span>{t('settings.engine.usedPct', { pct: formatPct(pct) })}</span>
                       </div>
                       <div className="engine-usage-bar is-lg">
                         <div className={`engine-usage-fill tone-${barTone(pct)}`} style={{ width: `${pct}%` }} />

@@ -48,6 +48,21 @@ func TaskDoneCard(agentName, department, question string, durationMS int) Card {
 	}
 }
 
+// LeaderTaskDoneCard 只在确认任务完成后展示 Leader 的独立概述。
+func LeaderTaskDoneCard(agentName, department, question, summary string, durationMS int) Card {
+	card := TaskDoneCard(agentName, department, question, durationMS)
+	text := strings.Join(strings.Fields(summary), " ")
+	if text == "" {
+		text = "交付概述暂不可用，请查看任务会话核对结果。"
+	}
+	r := []rune(text)
+	if len(r) > 100 {
+		text = string(r[:100])
+	}
+	card.Body += "\nLeader 概述：" + text
+	return card
+}
+
 // PermissionCard 生成待审批通知；命令摘要只保留一行，避免锁屏卡片被长 JSON 占满。
 func PermissionCard(agentName, department, summary, risk string) Card {
 	command := oneLine(summary, 64)

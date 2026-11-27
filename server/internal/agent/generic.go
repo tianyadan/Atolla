@@ -71,6 +71,15 @@ func CursorCLIArgs(prompt, resume, mode string, trust bool, model string) []stri
 	return append(args, prompt)
 }
 
+func cursorArgsForContext(ctx context.Context, prompt, resume, mode string, trust bool, model string) []string {
+	args := CursorCLIArgs(prompt, resume, mode, trust, model)
+	if RestrictedTools(ctx) {
+		// Cursor 的 ask 模式是只读问答；stream 和回退路径必须使用同一模式。
+		args = append(args[:len(args)-1], "--mode", "ask", args[len(args)-1])
+	}
+	return args
+}
+
 func genericAsk(ctx context.Context, bin, dir, systemPrompt, question, history string, onChunk func(string), timeout time.Duration, onActivity ActivityFn, onMeta MetaFn, onPhase PhaseFn, resumeSession string, trust bool, model string, extraEnv []string) (string, int, error) {
 	if timeout <= 0 {
 		timeout = 300 * time.Second
@@ -98,7 +107,7 @@ func genericAsk(ctx context.Context, bin, dir, systemPrompt, question, history s
 
 	start := time.Now()
 	// 先真流式读 stream-json：中途 assistant 行立刻 onChunk，避免命令已展示而思考压到收尾。
-	text, meta, streamErr := runCursorStreamJSON(cctx, bin, dir, CursorCLIArgs(prompt, resumeSession, "stream-json", trust, model), onChunk, onMeta, onPhase, extraEnv)
+	text, meta, streamErr := runCursorStreamJSON(cctx, bin, dir, cursorArgsForContext(ctx, prompt, resumeSession, "stream-json", trust, model), onChunk, onMeta, onPhase, extraEnv)
 	if streamErr != nil && IsCursorWorkspaceTrustRequired(streamErr.Error()) {
 		return "", int(time.Since(start).Milliseconds()), streamErr
 	}
@@ -112,8 +121,13 @@ func genericAsk(ctx context.Context, bin, dir, systemPrompt, question, history s
 	// 回退：整包跑 json/text；任务完成后 CLI 常在写出 result 后又因 JSON.parse 失败退出。
 	var lastErr error
 	var out string
-	for _, mode := range []string{"json", "text", "bare"} {
-		out, lastErr = runOnce(cctx, bin, dir, CursorCLIArgs(prompt, resumeSession, mode, trust, model), extraEnv)
+	fallbackModes := []string{"json", "text", "bare"}
+	if RestrictedTools(ctx) {
+		// Leader 不能退回无 -p 的交互模式，避免占住请求或改变只读行为。
+		fallbackModes = []string{"json", "text"}
+	}
+	for _, mode := range fallbackModes {
+		out, lastErr = runOnce(cctx, bin, dir, cursorArgsForContext(ctx, prompt, resumeSession, mode, trust, model), extraEnv)
 		if lastErr != nil && IsCursorWorkspaceTrustRequired(lastErr.Error()) {
 			return "", int(time.Since(start).Milliseconds()), lastErr
 		}

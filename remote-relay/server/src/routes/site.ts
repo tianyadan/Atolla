@@ -41,10 +41,16 @@ import {
   listSiriAgents,
   SIRI_INSTANCE_ONLINE_THRESHOLD_MS,
 } from '../siri.js'
+import { listAvatarPackTombstones, openAvatarPackAsset } from '../avatarPacks.js'
 
 const notifyPrefsBodySchema = z.object({
   task_done: z.boolean(),
   permission: z.boolean(),
+  cli_completed: z.boolean().optional(),
+})
+
+const cliHookUpdateSchema = z.object({
+  enabled: z.boolean(),
 })
 
 const enqueueBodySchema = z.object({
@@ -358,6 +364,40 @@ export function createSiteRouter(db: RelayDatabase, unlockFailLock: FailLockLimi
     }
     res.json({ sessions: listDeviceSessions(db, instanceId) })
   })
+
+  router.get('/instances/:id/avatar-packs/tombstones', guard, needUnlock, (req: Request, res: Response) => {
+    const instanceId = routeParam(req.params.id)
+    if (!instanceId) {
+      res.status(400).json({ error: 'Invalid instance id' })
+      return
+    }
+    res.json({ items: listAvatarPackTombstones(db, instanceId) })
+  })
+
+  router.get(
+    '/instances/:id/avatar-packs/:packId/:version/sprite@:scale.png',
+    guard,
+    needUnlock,
+    (req: Request, res: Response) => {
+      const instanceId = routeParam(req.params.id)
+      const packId = routeParam(req.params.packId)
+      const version = Number.parseInt(routeParam(req.params.version), 10)
+      const scale = Number.parseInt(routeParam(req.params.scale), 10)
+      if (!instanceId || !packId || !Number.isInteger(version)) {
+        res.status(400).json({ error: 'Invalid avatar pack path' })
+        return
+      }
+      const asset = openAvatarPackAsset(db, instanceId, packId, version, scale)
+      if (!asset) {
+        res.status(404).json({ error: 'Avatar sprite not found' })
+        return
+      }
+      res.setHeader('ETag', `"${asset.checksum}"`)
+      res.setHeader('X-Avatar-Pack-Checksum', asset.packageChecksum)
+      res.setHeader('Cache-Control', 'private, max-age=31536000, immutable')
+      res.type('png').sendFile(asset.filePath)
+    },
+  )
 
   router.post('/instances/:id/commands', guard, needUnlock, (req: Request, res: Response) => {
     const instanceId = routeParam(req.params.id)
@@ -919,7 +959,7 @@ export function createSiteRouter(db: RelayDatabase, unlockFailLock: FailLockLimi
     res.json(result.body ?? {})
   }
 
-  /** Siri Receptionist: wait briefly for a full answer, then degrade to accepted/pending. */
+  /** Siri agent: wait briefly for a full answer, then degrade to accepted/pending. */
   router.post(
     '/instances/:id/siri/receptionist/ask',
     guard,
@@ -932,7 +972,7 @@ export function createSiteRouter(db: RelayDatabase, unlockFailLock: FailLockLimi
       }
       const parsed = siriReceptionistAskBodySchema.safeParse(req.body ?? {})
       if (!parsed.success) {
-        res.status(400).json({ error: 'Invalid Receptionist question' })
+        res.status(400).json({ error: 'Invalid Siri agent question' })
         return
       }
       const instance = getInstanceRow(db, instanceId)
@@ -1347,9 +1387,35 @@ export function createSiteRouter(db: RelayDatabase, unlockFailLock: FailLockLimi
       await respondRpc(res, instanceId, 'notify.prefs.update', {
         task_done: parsed.data.task_done,
         permission: parsed.data.permission,
+        ...(parsed.data.cli_completed === undefined ? {} : { cli_completed: parsed.data.cli_completed }),
       })
     },
   )
+
+  /** 读取、检测和管理 Mac 上的 Agent CLI Hook。 */
+  router.get('/instances/:id/cli-hooks', guard, needUnlock, async (req: Request, res: Response) => {
+    const instanceId = routeParam(req.params.id)
+    if (!instanceId) return void res.status(400).json({ error: 'Invalid instance id' })
+    await respondRpc(res, instanceId, 'cli.hooks.list', {})
+  })
+  router.post('/instances/:id/cli-hooks/detect', guard, needUnlock, async (req: Request, res: Response) => {
+    const instanceId = routeParam(req.params.id)
+    if (!instanceId) return void res.status(400).json({ error: 'Invalid instance id' })
+    await respondRpc(res, instanceId, 'cli.hooks.detect', {})
+  })
+  router.put('/instances/:id/cli-hooks/:provider', guard, needUnlock, async (req: Request, res: Response) => {
+    const instanceId = routeParam(req.params.id)
+    const provider = routeParam(req.params.provider)
+    const parsed = cliHookUpdateSchema.safeParse(req.body ?? {})
+    if (!instanceId || !provider || !parsed.success) return void res.status(400).json({ error: 'Invalid CLI hook payload' })
+    await respondRpc(res, instanceId, 'cli.hooks.update', { provider, enabled: parsed.data.enabled })
+  })
+  router.post('/instances/:id/cli-hooks/:provider/repair', guard, needUnlock, async (req: Request, res: Response) => {
+    const instanceId = routeParam(req.params.id)
+    const provider = routeParam(req.params.provider)
+    if (!instanceId || !provider) return void res.status(400).json({ error: 'Invalid CLI hook provider' })
+    await respondRpc(res, instanceId, 'cli.hooks.repair', { provider })
+  })
 
   /** Bark 发送开启通知用的 6 位验证码 */
   router.post(
@@ -1417,64 +1483,6 @@ export function createSiteRouter(db: RelayDatabase, unlockFailLock: FailLockLimi
       const forceRaw = String(req.query.force ?? '')
       const force = forceRaw === '1' || forceRaw === 'true'
       await respondRpc(res, instanceId, 'jevos.settings.get', { force })
-    },
-  )
-
-  /** 从 GitHub Release 安装 JEV（长耗时） */
-  router.post(
-    '/instances/:id/jevos/settings/install',
-    guard,
-    needUnlock,
-    async (req: Request, res: Response) => {
-      const instanceId = routeParam(req.params.id)
-      if (!instanceId) {
-        res.status(400).json({ error: 'Invalid instance id' })
-        return
-      }
-      const body = req.body as { package_id?: string; china_mirror?: boolean }
-      const packageId = String(body?.package_id || '').trim()
-      if (!packageId) {
-        res.status(400).json({ error: 'package_id required' })
-        return
-      }
-      await respondRpc(
-        res,
-        instanceId,
-        'jevos.settings.install',
-        { package_id: packageId, china_mirror: body?.china_mirror === true },
-        31 * 60_000,
-      )
-    },
-  )
-
-  /** JEV 胶囊开关 */
-  router.put(
-    '/instances/:id/jevos/settings',
-    guard,
-    needUnlock,
-    async (req: Request, res: Response) => {
-      const instanceId = routeParam(req.params.id)
-      if (!instanceId) {
-        res.status(400).json({ error: 'Invalid instance id' })
-        return
-      }
-      const enabled = !!(req.body as { enabled?: boolean })?.enabled
-      await respondRpc(res, instanceId, 'jevos.settings.set', { enabled }, 120_000)
-    },
-  )
-
-  /** 卸载平台安装的 JEV（电脑端归档安装目录） */
-  router.post(
-    '/instances/:id/jevos/settings/uninstall',
-    guard,
-    needUnlock,
-    async (req: Request, res: Response) => {
-      const instanceId = routeParam(req.params.id)
-      if (!instanceId) {
-        res.status(400).json({ error: 'Invalid instance id' })
-        return
-      }
-      await respondRpc(res, instanceId, 'jevos.settings.uninstall', {}, 120_000)
     },
   )
 

@@ -70,8 +70,18 @@ export type PublicMirrorAgent = {
   display_name: string | null
   engine: string | null
   status: string | null
-  payload: Record<string, unknown>
+  payload: Record<string, unknown> & {
+    avatar_pack_id?: string
+    avatar_pack_version?: number
+    avatar_pack_checksum?: string
+  }
   synced_at: number
+}
+
+export type AvatarPackTombstone = {
+  pack_id: string
+  versions: number[]
+  deleted_at: number
 }
 
 export type PublicMirrorTask = {
@@ -217,7 +227,17 @@ function instanceIdFromPath(path: string): string | null {
 /** Maps the currently supported mobile writes to the local Mac action registry.
  * Every mapped write receives an idempotency fingerprint before dispatch. */
 function lanActionForRequest(path: string, method: string, body?: BodyInit | null): { action: string; payload: Record<string, unknown>; idempotencyFingerprint: string } | null {
-  if (method !== 'POST' && method !== 'DELETE') return null
+  if (method !== 'POST' && method !== 'DELETE' && method !== 'PUT') return null
+  // 通知开关与 Bark 验证在局域网模式下也由同一台 Mac 处理。
+  const notifyMatch = /^\/api\/instances\/[^/]+\/notify-prefs(?:\/verify\/(send|confirm))?$/.exec(path)
+  if (notifyMatch) {
+    const action = method === 'PUT' && !notifyMatch[1] ? 'notify.prefs.update'
+      : method === 'POST' && notifyMatch[1] ? `notify.bark.verify.${notifyMatch[1]}` : null
+    if (action) {
+      const payload = typeof body === 'string' ? (JSON.parse(body || '{}') as Record<string, unknown>) : {}
+      return { action, payload, idempotencyFingerprint: `${method} ${path}\n${String(body || '')}` }
+    }
+  }
   const imageMatch = /^\/api\/instances\/[^/]+\/agents\/([^/]+)\/chat-images$/.exec(path)
   if (method === 'POST' && imageMatch) {
     const payload = typeof body === 'string' ? (JSON.parse(body || '{}') as Record<string, unknown>) : {}
@@ -632,6 +652,13 @@ export async function fetchAgents(instanceId: string): Promise<PublicMirrorAgent
     `/api/instances/${encodeURIComponent(instanceId)}/agents`,
   )
   return data.agents
+}
+
+export async function fetchAvatarPackTombstones(instanceId: string): Promise<AvatarPackTombstone[]> {
+  const data = await request<{ items: AvatarPackTombstone[] }>(
+    `/api/instances/${encodeURIComponent(instanceId)}/avatar-packs/tombstones`,
+  )
+  return data.items
 }
 
 /** Create a custom digital employee on Mac (no talent presets) */
@@ -1094,7 +1121,18 @@ export type LegacyMount = {
 export type NotifyPrefs = {
   task_done: boolean
   permission: boolean
+  cli_completed?: boolean
   bark_verified?: boolean
+}
+
+export type CLIHookAdapter = {
+  provider: string
+  enabled: boolean
+  detected: boolean
+  capability_status: 'available' | 'healthy' | 'needs_attention' | 'unsupported' | string
+  cli_version?: string
+  last_event_at?: string
+  last_error?: string
 }
 
 /** 读取本机 Claude / Codex / Cursor 订阅额度（默认 5 分钟缓存；fresh 强制刷新） */
@@ -1146,9 +1184,30 @@ export async function updateNotifyPrefs(
       body: JSON.stringify({
         task_done: prefs.task_done,
         permission: prefs.permission,
+        cli_completed: !!prefs.cli_completed,
       }),
     },
   )
+}
+
+export async function fetchCLIHooks(instanceId: string): Promise<{ items: CLIHookAdapter[] }> {
+  return request(`/api/instances/${encodeURIComponent(instanceId)}/cli-hooks`)
+}
+
+export async function detectCLIHooks(instanceId: string): Promise<{ items: CLIHookAdapter[] }> {
+  return request(`/api/instances/${encodeURIComponent(instanceId)}/cli-hooks/detect`, { method: 'POST', body: '{}' })
+}
+
+export async function updateCLIHook(instanceId: string, provider: string, enabled: boolean): Promise<CLIHookAdapter> {
+  return request(`/api/instances/${encodeURIComponent(instanceId)}/cli-hooks/${encodeURIComponent(provider)}`, {
+    method: 'PUT', body: JSON.stringify({ enabled }),
+  })
+}
+
+export async function repairCLIHook(instanceId: string, provider: string): Promise<CLIHookAdapter> {
+  return request(`/api/instances/${encodeURIComponent(instanceId)}/cli-hooks/${encodeURIComponent(provider)}/repair`, {
+    method: 'POST', body: '{}',
+  })
 }
 
 /** 经 Bark 发送开启通知用的 6 位验证码 */
@@ -1209,45 +1268,6 @@ export async function fetchJevosSettings(
   const qs = opts?.force ? '?force=1' : ''
   return request<JevosSettings>(
     `/api/instances/${encodeURIComponent(instanceId)}/jevos/settings${qs}`,
-  )
-}
-
-/** 从 GitHub Release 安装 JEV（耗时长） */
-export async function installJevos(
-  instanceId: string,
-  packageId: string,
-  chinaMirror = false,
-): Promise<JevosSettings> {
-  return request<JevosSettings>(
-    `/api/instances/${encodeURIComponent(instanceId)}/jevos/settings/install`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ package_id: packageId, china_mirror: chinaMirror }),
-      // JEV 模型约 600MB，不沿用普通 API 的 120s 读取超时。
-      nativeReadTimeout: 31 * 60_000,
-    },
-  )
-}
-
-/** JEV 胶囊开关 */
-export async function setJevosEnabled(
-  instanceId: string,
-  enabled: boolean,
-): Promise<JevosSettings> {
-  return request<JevosSettings>(
-    `/api/instances/${encodeURIComponent(instanceId)}/jevos/settings`,
-    {
-      method: 'PUT',
-      body: JSON.stringify({ enabled }),
-    },
-  )
-}
-
-/** 卸载平台安装的 JEV */
-export async function uninstallJevos(instanceId: string): Promise<JevosSettings> {
-  return request<JevosSettings>(
-    `/api/instances/${encodeURIComponent(instanceId)}/jevos/settings/uninstall`,
-    { method: 'POST', body: '{}' },
   )
 }
 

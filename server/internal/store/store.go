@@ -155,6 +155,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 	// 5) v0.2.15 引擎会话与上下文快照
 	for _, col := range []struct{ name, ddl string }{
 		{"engine_session_id", `ALTER TABLE conversations ADD COLUMN engine_session_id VARCHAR(512) NULL`},
+		{"leader_engine_session_id", `ALTER TABLE conversations ADD COLUMN leader_engine_session_id VARCHAR(512) NULL`},
+		{"leader_tool_session_id", `ALTER TABLE conversations ADD COLUMN leader_tool_session_id VARCHAR(512) NULL`},
 		{"engine_used_tokens", `ALTER TABLE conversations ADD COLUMN engine_used_tokens BIGINT NOT NULL DEFAULT 0`},
 		{"engine_window_tokens", `ALTER TABLE conversations ADD COLUMN engine_window_tokens BIGINT NOT NULL DEFAULT 0`},
 		{"engine_total_tokens", `ALTER TABLE conversations ADD COLUMN engine_total_tokens BIGINT NOT NULL DEFAULT 0`},
@@ -274,10 +276,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.ensurePermissionGatewaySchema(ctx); err != nil {
 		return err
 	}
-	// 12) v0.3.4 前台助理 + 访客
-	if err := s.ensureReceptionistSchema(ctx); err != nil {
-		return err
-	}
+	// 12) v0.3.4 的前台访客结构已废弃；迁移在 app_settings 建表后执行。
 	// 12b) 数字员工 Ask 审计看板
 	if err := s.ensureAgentAskAuditSchema(ctx); err != nil {
 		return err
@@ -318,12 +317,31 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.EnsureLegacyMemorySchema(ctx); err != nil {
 		return err
 	}
-	// 19) 网络域名白名单（同步 Cursor/Claude/Codex 沙箱）
-	if err := s.EnsureNetworkAllowlistSchema(ctx); err != nil {
+	// 19) v0.6.10 移除已废弃的网络域名白名单及其历史数据。
+	if err := s.dropDeprecatedNetworkAllowlistSchema(ctx); err != nil {
 		return err
 	}
 	// 20) 电脑端通知开关（完成通知 / 命令审批通知）
 	if err := s.EnsureNotifyPrefsSchema(ctx); err != nil {
+		return err
+	}
+	// 20a) 多 Agent CLI 完成通知适配器。
+	if err := s.EnsureCLIHookSchema(ctx); err != nil {
+		return err
+	}
+	// MCP 仅保存 Agent 级启停策略，实际配置仍由各 CLI 管理。
+	if err := s.EnsureAgentMCPSchema(ctx); err != nil {
+		return err
+	}
+	// 20b) Siri 默认数字人独立配置，并清理旧前台/访客表结构。
+	if err := s.EnsureSiriAgentSettingsSchema(ctx); err != nil {
+		return err
+	}
+	if err := s.EnsureLeaderSettings(ctx); err != nil {
+		return err
+	}
+	// 派发偏好独立于 workspace_path（后者仍是权限策略）。
+	if err := s.addColumnIfMissing(ctx, "managed_agents", "preferred_work_dir", `ALTER TABLE managed_agents ADD COLUMN preferred_work_dir VARCHAR(1024) NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
 	// 21) 首位管理员注册账号
@@ -332,6 +350,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	// 22) v0.5.10 像素小水母颜色 jelly_color
 	if err := s.EnsureJellyColorSchema(ctx); err != nil {
+		return err
+	}
+	// 22b) 自定义数字员工像素头像包与精确版本引用。
+	if err := s.EnsureAvatarPackSchema(ctx); err != nil {
 		return err
 	}
 	// 23) PC 群聊（Grok 式共享时间线）
@@ -344,6 +366,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	// 25) 数字人 PC 任务队列（持久化，禁止仅缓存）
 	if err := s.EnsureAgentTaskQueueSchema(ctx); err != nil {
+		return err
+	}
+	if err := s.EnsureLeaderActionSchema(ctx); err != nil {
 		return err
 	}
 	// 26) 规则调度：员工单选岗位 + 调度建议/审计记录。
@@ -434,7 +459,7 @@ type ConvWithPreview struct {
 }
 
 // TrimIPConversations 保留该 IP 最新的 limit 个会话,更旧的删除(messages 靠外键级联)。
-// 数字员工、访客、项目协作、群聊共享时间线仍在引用的会话不删。
+// 数字员工、Siri、项目协作、群聊共享时间线仍在引用的会话不删。
 func (s *Store) TrimIPConversations(ctx context.Context, ip string, limit int) error {
 	if limit <= 0 {
 		limit = 20
@@ -696,7 +721,7 @@ func (s *Store) UpdateMessageMeta(ctx context.Context, id int64, metaJSON string
 // Messages 返回某会话的全部消息(按创建顺序)。
 func (s *Store) Messages(ctx context.Context, conversationID int64) ([]Message, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, conversation_id, role, content, status, workspace_path, reply_ms,
+		`SELECT id, conversation_id, role, content, status, IFNULL(workspace_path,''), IFNULL(reply_ms,0),
 		        IFNULL(exclude_from_context,0), IFNULL(CAST(meta_json AS CHAR), ''), created_at
 		 FROM messages WHERE conversation_id = ? ORDER BY id`, conversationID)
 	if err != nil {
@@ -753,13 +778,13 @@ func (s *Store) MessagesPage(ctx context.Context, conversationID, beforeID int64
 	var rows *sql.Rows
 	if beforeID > 0 {
 		rows, err = s.db.QueryContext(ctx,
-			`SELECT id, conversation_id, role, content, status, workspace_path, reply_ms,
+			`SELECT id, conversation_id, role, content, status, IFNULL(workspace_path,''), IFNULL(reply_ms,0),
 			        IFNULL(exclude_from_context,0), IFNULL(CAST(meta_json AS CHAR), ''), created_at
 			 FROM messages WHERE conversation_id=? AND id < ?
 			 ORDER BY id DESC LIMIT ?`, conversationID, beforeID, limit)
 	} else {
 		rows, err = s.db.QueryContext(ctx,
-			`SELECT id, conversation_id, role, content, status, workspace_path, reply_ms,
+			`SELECT id, conversation_id, role, content, status, IFNULL(workspace_path,''), IFNULL(reply_ms,0),
 			        IFNULL(exclude_from_context,0), IFNULL(CAST(meta_json AS CHAR), ''), created_at
 			 FROM messages WHERE conversation_id=?
 			 ORDER BY id DESC LIMIT ?`, conversationID, limit)

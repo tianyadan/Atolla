@@ -75,6 +75,7 @@ import { rememberChatSelection } from '../utils/chatResume'
 import { syncIslandOptimisticAgent } from '../islandLiveActivity'
 import { invalidateIslandSync } from '../islandSyncInvalidation'
 import { JellyAvatar } from '../jelly/JellyAvatar'
+import { resolveMirrorAvatarPackRef } from '../jelly/avatarPack'
 import { resolveMirrorJellyColor } from '../jelly/jellyColor'
 import {
   agentAutoApproveAll,
@@ -90,6 +91,8 @@ import { clampComposerHeight, COMPOSER_MAX_HEIGHT, COMPOSER_MIN_HEIGHT } from '.
 import { newMessageArrivalIds } from '../utils/messageArrival'
 import { buildMobileChatRows, interruptedUserMessageIds } from '../utils/mobileChatRows'
 import { loadOpeningChatPage } from '../utils/openingChatPage'
+import { chatRouteKey, isChatRouteLoading } from '../utils/chatRouteLoading'
+import { shouldRenderOptimisticAsk } from '../utils/taskQueuePresentation'
 
 
 /** Seconds left until permission deadline */
@@ -240,6 +243,7 @@ function mergeServerMessages(prev: LocalBubble[], page: PublicMirrorMessage[]): 
 /** Chat with sticky agent header, bottom-anchored thread, older-on-scroll-up */
 export function ChatHistoryPage() {
   const { instanceId = '', agentId = '' } = useParams()
+  const currentRouteKey = chatRouteKey(instanceId, agentId)
   const [searchParams, setSearchParams] = useSearchParams()
   const approvalRequestId = searchParams.get('approval_request_id') || ''
   const requestedTaskQueue = searchParams.get('task_queue') === '1'
@@ -257,8 +261,12 @@ export function ChatHistoryPage() {
     attachments: ChatImageAttachment[]
   } | null>(null)
   const [tqChoiceBusy, setTqChoiceBusy] = useState(false)
+  const [queueToast, setQueueToast] = useState<{ id: number; message: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadedRouteKey, setLoadedRouteKey] = useState('')
+  const routeLoading = isChatRouteLoading(loading, loadedRouteKey, instanceId, agentId)
+  const visibleAgent = !routeLoading && agent?.agent_id === agentId ? agent : null
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [hasMoreOlder, setHasMoreOlder] = useState(false)
   /** Restore unsaved composer draft for this agent (sessionStorage) */
@@ -347,6 +355,7 @@ export function ChatHistoryPage() {
   const olderSeededRef = useRef(false)
   const arrivingIdsRef = useRef<Map<string, number>>(new Map())
   const followUpTimersRef = useRef<number[]>([])
+  const queueToastTimerRef = useRef<number | null>(null)
   /** 本机已点裁决的 request_id，短时忽略镜像回灌，避免弹窗反复出现 */
   const decidedIdsRef = useRef<Set<string>>(new Set())
   const awaitSinceRef = useRef(0)
@@ -356,6 +365,16 @@ export function ChatHistoryPage() {
   /** 当前路由数字人；异步 sync/refresh 返回后必须仍匹配，否则会把 A 的消息灌进 B */
   const routeAgentRef = useRef(agentId)
   routeAgentRef.current = agentId
+
+  /** 入队成功只做顶部轻提示，不占用聊天消息流。 */
+  function showQueueToast(message: string) {
+    if (queueToastTimerRef.current !== null) window.clearTimeout(queueToastTimerRef.current)
+    setQueueToast({ id: Date.now(), message })
+    queueToastTimerRef.current = window.setTimeout(() => {
+      setQueueToast(null)
+      queueToastTimerRef.current = null
+    }, 2600)
+  }
 
   /** 把手动中断的提问恢复为草稿；不触发发送，历史附件直接复用。 */
   async function restoreInterruptedMessage(message: PublicMirrorMessage, attachments: ChatAttachment[]) {
@@ -446,6 +465,7 @@ export function ChatHistoryPage() {
 
   useEffect(() => {
     return () => {
+      if (queueToastTimerRef.current !== null) window.clearTimeout(queueToastTimerRef.current)
       setPendingImages((prev) => {
         revokePendingImages(prev)
         return prev
@@ -463,9 +483,9 @@ export function ChatHistoryPage() {
     rememberChatSelection(
       instanceId,
       agentId,
-      agent?.payload?.conversation_id as string | number | undefined,
+      visibleAgent?.payload?.conversation_id as string | number | undefined,
     )
-  }, [agent?.payload?.conversation_id, agentId, instanceId])
+  }, [visibleAgent?.payload?.conversation_id, agentId, instanceId])
 
   /** Shared auth / unlock redirect */
   function handleApiError(err: unknown): boolean {
@@ -627,9 +647,12 @@ export function ChatHistoryPage() {
       }
     } finally {
       if (refreshingAgentRef.current === forAgent) refreshingAgentRef.current = ''
-      if (routeAgentRef.current === forAgent) setLoading(false)
+      if (routeAgentRef.current === forAgent) {
+        setLoadedRouteKey(currentRouteKey)
+        setLoading(false)
+      }
     }
-  }, [instanceId, agentId, navigate])
+  }, [instanceId, agentId, currentRouteKey, navigate])
 
   /** Prefetch older messages when user scrolls near top */
   const loadOlder = useCallback(async (keepAtBottom = false) => {
@@ -696,6 +719,24 @@ export function ChatHistoryPage() {
     let cancelled = false
     const forAgent = agentId
     setLoading(true)
+    setLoadedRouteKey('')
+    if (queueToastTimerRef.current !== null) {
+      window.clearTimeout(queueToastTimerRef.current)
+      queueToastTimerRef.current = null
+    }
+    setQueueToast(null)
+    // 首屏请求完成前清空上一数字人的运行上下文，避免工作提示和停止按钮串台。
+    setAgent(null)
+    setTasks([])
+    setAwaitingReply(false)
+    awaitingRef.current = false
+    awaitSinceRef.current = 0
+    replySeenRef.current.clear()
+    setBusyStartedAt(0)
+    setActivePlan(null)
+    setProgressOpen(false)
+    setLoadingOlder(false)
+    loadingOlderRef.current = false
     arrivingIdsRef.current.clear()
     setMessages([])
     setPermQueue([])
@@ -821,11 +862,14 @@ export function ChatHistoryPage() {
     if (el.scrollTop < 48) void loadOlder()
   }
 
-  const taskPlanOn = agentTaskPlanEnabled(agent?.payload)
-  const autoReviewOn = agentAutoReview(agent?.payload)
-  const approveAllOn = agentAutoApproveAll(agent?.payload)
-  const busy = agentBusy(agent?.status) || awaitingReply
-  const displayRows = useMemo(() => buildMobileChatRows(messages, busy), [messages, busy])
+  const taskPlanOn = !!visibleAgent && agentTaskPlanEnabled(visibleAgent.payload)
+  const autoReviewOn = agentAutoReview(visibleAgent?.payload)
+  const approveAllOn = agentAutoApproveAll(visibleAgent?.payload)
+  const busy = !routeLoading && (agentBusy(visibleAgent?.status) || awaitingReply)
+  const displayRows = useMemo(
+    () => routeLoading ? [] : buildMobileChatRows(messages, busy),
+    [messages, busy, routeLoading],
+  )
   const interruptedMessageIds = useMemo(() => interruptedUserMessageIds(messages), [messages])
   const pendingPerm = permQueue[0] ?? null
   const pendingMore = Math.max(0, permQueue.length - 1)
@@ -837,10 +881,10 @@ export function ChatHistoryPage() {
 
   /** 对话中忙碌 / 等待回复时立刻上岛（不必回到列表） */
   useEffect(() => {
-    if (!agent) return
+    if (!visibleAgent) return
     if (!busy) return
-    void syncIslandOptimisticAgent(agent, { forceBusy: true, instanceId })
-  }, [agent, busy, awaitingReply, instanceId])
+    void syncIslandOptimisticAgent(visibleAgent, { forceBusy: true, instanceId })
+  }, [visibleAgent, busy, awaitingReply, instanceId])
 
   /** 队列角标轮询 */
   useEffect(() => {
@@ -909,7 +953,7 @@ export function ChatHistoryPage() {
     [activePlan, activeTask],
   )
 
-  const runStartedAt = agentRunStartedAt(agent?.payload) ?? (awaitSinceRef.current > 0
+  const runStartedAt = agentRunStartedAt(visibleAgent?.payload) ?? (awaitSinceRef.current > 0
     ? Math.floor(awaitSinceRef.current / 1000)
     : busyStartedAt || Math.floor(Date.now() / 1000))
   const activeSteps: string[] = useMemo(() => {
@@ -992,27 +1036,28 @@ export function ChatHistoryPage() {
     mode?: AskMode,
     uploadingMessageId?: string,
   ) {
-    const optimisticId = uploadingMessageId || `local-${Date.now()}`
-    const optimistic: LocalBubble = {
-      message_id: optimisticId,
-      agent_id: forAgent,
-      role: 'user',
-      content: q,
-      payload: atts.length ? { attachments: atts } : {},
-      created_at: Date.now(),
-      synced_at: Date.now(),
-      pending: true,
-    }
-    arrivingIdsRef.current.set(optimisticId, 0)
-    setMessages((prev) => sortMessages(uploadingMessageId
-      ? prev.map((m) => m.message_id === uploadingMessageId ? optimistic : m)
-      : [...prev, optimistic]))
-    stickToBottomRef.current = true
-    awaitSinceRef.current = Date.now()
-    replySeenRef.current = new Set(
-      messages.filter((m) => m.role === 'assistant' && !m.pending).map((m) => m.message_id),
-    )
-    if (mode !== 'enqueue') {
+    const renderOptimistic = shouldRenderOptimisticAsk(mode)
+    const optimisticId = renderOptimistic ? (uploadingMessageId || `local-${Date.now()}`) : ''
+    if (renderOptimistic) {
+      const optimistic: LocalBubble = {
+        message_id: optimisticId,
+        agent_id: forAgent,
+        role: 'user',
+        content: q,
+        payload: atts.length ? { attachments: atts } : {},
+        created_at: Date.now(),
+        synced_at: Date.now(),
+        pending: true,
+      }
+      arrivingIdsRef.current.set(optimisticId, 0)
+      setMessages((prev) => sortMessages(uploadingMessageId
+        ? prev.map((m) => m.message_id === uploadingMessageId ? optimistic : m)
+        : [...prev, optimistic]))
+      stickToBottomRef.current = true
+      awaitSinceRef.current = Date.now()
+      replySeenRef.current = new Set(
+        messages.filter((m) => m.role === 'assistant' && !m.pending).map((m) => m.message_id),
+      )
       awaitingRef.current = true
       setAwaitingReply(true)
       setAgent((prev) => (prev ? { ...prev, status: 'running' } : prev))
@@ -1021,15 +1066,8 @@ export function ChatHistoryPage() {
       await askAgent(forInstance, forAgent, q, atts, mode)
       if (routeAgentRef.current !== forAgent) return
       if (mode === 'enqueue') {
-        // 入队不会立刻落聊天消息，勿一直显示「发送中」
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.message_id === optimisticId
-              ? { ...m, pending: false, queued: true, failed: false }
-              : m,
-          ),
-        )
-        setError(t('tq.enqueuedToast'))
+        // 只提示已入队；真正出队执行后，服务端会把用户消息同步到聊天区。
+        showQueueToast(t('tq.enqueuedToast'))
         void refreshTaskQueueBadge()
       }
       await syncThenRefresh()
@@ -1046,13 +1084,15 @@ export function ChatHistoryPage() {
       setAwaitingReply(false)
       if (!handleApiError(err)) {
         setError(err instanceof Error ? err.message : '发送失败')
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.message_id === optimisticId
-              ? { ...m, failed: true, pending: false, queued: false }
-              : m,
-          ),
-        )
+        if (optimisticId) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.message_id === optimisticId
+                ? { ...m, failed: true, pending: false, queued: false }
+                : m,
+            ),
+          )
+        }
       }
     }
   }
@@ -1194,11 +1234,11 @@ export function ChatHistoryPage() {
       const st = await fetchJevosSettings(instanceId, { force: true })
       const ok = !!st.enabled && !!st.healthy
       setJevReady(ok)
-      setJevHint(ok ? '' : st.detail || '请先在「设置 → 通知与 JEV → JEV」开启')
+      setJevHint(ok ? '' : '请先在电脑端开启自动审核引擎')
       return ok
     } catch {
       setJevReady(false)
-      setJevHint('无法检测 JEV 状态')
+      setJevHint('无法检测电脑端审核引擎状态')
       return false
     }
   }
@@ -1214,7 +1254,7 @@ export function ChatHistoryPage() {
     if (next) {
       const ok = jevReady || (await loadJevReady())
       if (!ok) {
-        setError(jevHint || '请先在「设置 → 通知与 JEV → JEV」开启')
+        setError(jevHint || '请先在电脑端开启自动审核引擎')
         return
       }
     }
@@ -1281,9 +1321,9 @@ export function ChatHistoryPage() {
     }
   }
 
-  const title = agent?.display_name || agentId || '对话'
-  const jellyColor = resolveMirrorJellyColor(agent)
-  const ctxUsage = agentContextUsage(agent?.payload)
+  const title = visibleAgent?.display_name || agentId || '对话'
+  const jellyColor = resolveMirrorJellyColor(visibleAgent)
+  const ctxUsage = agentContextUsage(visibleAgent?.payload)
   const renderCommandProcess = (group: { key: string; commands: PublicMirrorMessage[]; live: boolean }, actions?: ReactNode) => (
     <CommandProcess key={group.key} count={group.commands.length} live={group.live} actions={actions}>
       {group.commands.map((command) => {
@@ -1315,16 +1355,25 @@ export function ChatHistoryPage() {
       bodyClassName="page-body-chat"
       header={
         <MobileChatHeader
-          key={instanceId}
+          key={currentRouteKey}
           instanceId={instanceId}
-          agent={agent}
+          agent={visibleAgent}
           busy={busy}
+          swipeDrawer
           onOpenAgentSettings={() => setAgentSettingsOpen(true)}
         />
       }
     >
       <div className="chat-layout">
-        {taskPlanOn || error ? (
+        {queueToast ? (
+          <div key={queueToast.id} className="chat-queue-toast" role="status" aria-live="polite">
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path d="m5.5 10.2 2.8 2.8 6.2-6.2" />
+            </svg>
+            <span>{queueToast.message}</span>
+          </div>
+        ) : null}
+        {!routeLoading && (taskPlanOn || error) ? (
           <div className="chat-sticky-top chat-status-strip">
             {taskPlanOn ? (
               <button
@@ -1352,15 +1401,24 @@ export function ChatHistoryPage() {
           ref={threadRef}
           onScroll={onThreadScroll}
         >
-          {loadingOlder ? <p className="muted chat-thread-hint">加载更早消息…</p> : null}
-          {!loadingOlder && hasMoreOlder ? (
+          {routeLoading ? (
+            <div className="chat-history-loading" role="status" aria-live="polite">
+              <span className="chat-history-loading-dots" aria-hidden>
+                <i />
+                <i />
+                <i />
+              </span>
+              <span>正在加载聊天记录</span>
+            </div>
+          ) : null}
+          {!routeLoading && loadingOlder ? <p className="muted chat-thread-hint">加载更早消息…</p> : null}
+          {!routeLoading && !loadingOlder && hasMoreOlder ? (
             <p className="muted chat-thread-hint">上滑加载更早消息</p>
           ) : null}
-          {!loadingOlder && !hasMoreOlder && messages.length > 0 ? (
+          {!routeLoading && !loadingOlder && !hasMoreOlder && messages.length > 0 ? (
             <p className="muted chat-thread-hint">没有更早的消息了</p>
           ) : null}
-          {loading ? <p className="muted chat-thread-hint">加载中…</p> : null}
-          {!loading && messages.length === 0 ? (
+          {!routeLoading && messages.length === 0 ? (
             <p className="muted chat-thread-hint">暂无消息，发送一条开始对话</p>
           ) : null}
           {displayRows.map((row) => {
@@ -1420,11 +1478,13 @@ export function ChatHistoryPage() {
               <div key={m.message_id} className={`chat-message-group${isUser ? ' is-user' : ''}`}>
               {isAssistant ? (
                 <div className="chat-agent-row">
-                  <JellyAvatar className="bubble-agent-avatar" color={jellyColor} size={22} state="idle" />
-                  <div className="chat-agent-content">
+                  <div className="chat-agent-identity">
+                    <JellyAvatar className="bubble-agent-avatar" instanceId={instanceId} pack={resolveMirrorAvatarPackRef(visibleAgent)} color={jellyColor} size={22} state="idle" />
                     <div className="bubble-agent-head">
                       <span className="bubble-agent-name">{label}</span>
                     </div>
+                  </div>
+                  <div className="chat-agent-content">
                     <article
                       className={`chat-bubble role-${role} bubble-assistant${m.failed ? ' failed' : ''}${arrivingIdsRef.current.has(m.message_id) ? ' bubble-arriving' : ''}`}
                       style={arrivingIdsRef.current.has(m.message_id) ? { animationDelay: `${arrivingIdsRef.current.get(m.message_id)! * 45}ms` } : undefined}
@@ -1509,6 +1569,8 @@ export function ChatHistoryPage() {
           {busy ? (
             <ChatThinkingTip
               color={jellyColor}
+              instanceId={instanceId}
+              pack={resolveMirrorAvatarPackRef(visibleAgent)}
               runStartedAt={runStartedAt || null}
             />
           ) : null}
@@ -1540,11 +1602,11 @@ export function ChatHistoryPage() {
           <button
             type="button"
             className="composer-model-chip"
-            title={composerModelLabel(agent, t('composer.defaultModel'))}
-            aria-label={`${t('composer.model')}: ${composerModelLabel(agent, t('composer.defaultModel'))}`}
+            title={composerModelLabel(visibleAgent, t('composer.defaultModel'))}
+            aria-label={`${t('composer.model')}: ${composerModelLabel(visibleAgent, t('composer.defaultModel'))}`}
             onClick={() => setAgentSettingsOpen(true)}
           >
-            {composerModelLabel(agent, t('composer.defaultModel'))}
+            {composerModelLabel(visibleAgent, t('composer.defaultModel'))}
           </button>
           <div className="chat-composer-row">
             <input ref={albumInputRef} type="file" accept="image/*" multiple hidden onChange={(e) => { onPickImages(e.target.files); e.target.value = '' }} />
@@ -1623,17 +1685,17 @@ export function ChatHistoryPage() {
                 <ImageIcon />
                 <span>图片上传</span>
               </button>
-              <button type="button" role="menuitem" disabled={!agent} onClick={() => { setComposerMenuOpen(false); setTqListOpen(true) }}>
+              <button type="button" role="menuitem" disabled={!visibleAgent} onClick={() => { setComposerMenuOpen(false); setTqListOpen(true) }}>
                 <QueueIcon />
                 <span>任务队列</span>
                 {tqActive > 0 ? <em>{tqActive > 9 ? '9+' : tqActive}</em> : null}
               </button>
-              <button type="button" role="menuitemcheckbox" aria-checked={taskPlanOn} disabled={planBusy || !agent} onClick={() => { setComposerMenuOpen(false); void onTogglePlan(!taskPlanOn) }}>
+              <button type="button" role="menuitemcheckbox" aria-checked={taskPlanOn} disabled={planBusy || !visibleAgent} onClick={() => { setComposerMenuOpen(false); void onTogglePlan(!taskPlanOn) }}>
                 <TaskPlanIcon />
                 <span>任务规划</span>
                 <small>{taskPlanOn ? '已开启' : '已关闭'}</small>
               </button>
-              <button type="button" role="menuitem" disabled={!agent} onClick={() => { setComposerMenuOpen(false); setApproveSettingsOpen(true) }}>
+              <button type="button" role="menuitem" disabled={!visibleAgent} onClick={() => { setComposerMenuOpen(false); setApproveSettingsOpen(true) }}>
                 <SlidersIcon />
                 <span>命令审批设置</span>
                 {(approveAllOn || autoReviewOn) ? <i className="composer-menu-dot" aria-label="已启用" /> : null}
@@ -1675,7 +1737,7 @@ export function ChatHistoryPage() {
           <input
             type="checkbox"
             checked={approveAllOn}
-            disabled={approveAllBusy || !agent}
+            disabled={approveAllBusy || !visibleAgent}
             onChange={(e) => void onToggleApproveAll(e.target.checked)}
           />
         </label>
@@ -1684,14 +1746,14 @@ export function ChatHistoryPage() {
             <div className="policy-label">自动审核</div>
             <p className="muted policy-hint">
               {jevReady
-                ? '开启后由本地 JEV 审核非常规命令（仍可能弹窗）'
-                : `需先开启 JEV：${jevHint || '请到「设置 → 通知与 JEV」安装并打开胶囊'}`}
+                ? '开启后由电脑端审核非常规命令（仍可能弹窗）'
+                : jevHint || '请先在电脑端启用自动审核引擎'}
             </p>
           </div>
           <input
             type="checkbox"
             checked={autoReviewOn}
-            disabled={autoReviewBusy || approveAllOn || !agent || !jevReady}
+            disabled={autoReviewBusy || approveAllOn || !visibleAgent || !jevReady}
             onChange={(e) => void onToggleAutoReview(e.target.checked)}
           />
         </label>
@@ -1801,7 +1863,7 @@ export function ChatHistoryPage() {
         open={agentSettingsOpen}
         instanceId={instanceId}
         agentId={agentId}
-        agentName={agent?.display_name ?? undefined}
+        agentName={visibleAgent?.display_name ?? undefined}
         onClose={() => setAgentSettingsOpen(false)}
       />
 

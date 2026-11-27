@@ -74,7 +74,7 @@ afterEach(() => {
 })
 
 describe('mirror snapshot ingest and site read', () => {
-  it('asks Receptionist through the Mac RPC and returns the stable Siri response', async () => {
+  it('asks the Siri default agent through the Mac RPC and returns the stable response', async () => {
     await register([...ACTIONS, 'receptionist.ask'])
     const token = await siteToken()
     const unlock = await unlockToken(token)
@@ -114,7 +114,7 @@ describe('mirror snapshot ingest and site read', () => {
     })
   })
 
-  it('returns an explicit Mac offline code before asking Receptionist', async () => {
+  it('returns an explicit Mac offline code before asking the Siri default agent', async () => {
     await register([...ACTIONS, 'receptionist.ask'])
     const token = await siteToken()
     const unlock = await unlockToken(token)
@@ -131,7 +131,7 @@ describe('mirror snapshot ingest and site read', () => {
     expect(response.body.code).toBe('MAC_OFFLINE')
   })
 
-  it('degrades a slow Receptionist answer to an accepted Siri prompt', async () => {
+  it('degrades a slow Siri agent answer to an accepted prompt', async () => {
     process.env.RELAY_SIRI_RECEPTIONIST_WAIT_MS = '30'
     await register([...ACTIONS, 'receptionist.ask'])
     const token = await siteToken()

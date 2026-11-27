@@ -12,20 +12,23 @@ test('Runtime Detail 使用浮层定位，不参与聊天区高度计算', () =>
   assert.match(css, /\.ma-runtime-sheet\s*\{[^}]*bottom:\s*calc\(100%\s*\+\s*8px\)/s)
 })
 
-test('Runtime Detail 展示工具调用内容', () => {
-  assert.match(component, /<span>调用内容<\/span>/)
+test('Runtime Detail 展示模型命令执行内容', () => {
+  assert.match(component, /模型命令执行明细/)
+  assert.match(component, /<span>命令内容<\/span>/)
   assert.match(component, /tool\.summary/)
 })
 
-test('Runtime Detail 工具明细限制高度并独立滚动', () => {
+test('Runtime Detail 展示当前任务全部命令并通过内部滚动控制高度', () => {
   assert.match(component, /className="ma-runtime-tool-scroll"/)
+  assert.match(component, /\{tools\.map\(\(tool\) => \(/)
+  assert.doesNotMatch(component, /tools\.slice\(/)
   assert.match(css, /\.ma-runtime-tool-scroll\s*\{[^}]*max-height:\s*min\(24vh,\s*220px\)/s)
   assert.match(css, /\.ma-runtime-tool-scroll\s*\{[^}]*overflow:\s*auto/s)
   assert.match(css, /\.ma-runtime-tool-row\.is-head\s*\{[^}]*position:\s*sticky/s)
 })
 
 test('Runtime Detail 在原面板内切换工具与模型调用并限制内部高度', () => {
-  assert.match(component, /工具调用/)
+  assert.match(component, /模型命令/)
   assert.match(component, /模型调用/)
   assert.match(component, /ma-runtime-trace-layout/)
   assert.match(component, /平台可见输入/)

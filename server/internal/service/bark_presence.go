@@ -78,7 +78,7 @@ func (s *Service) SaveNotifyPrefs(ctx context.Context, p store.NotifyPrefs) erro
 	if err != nil {
 		return err
 	}
-	enabling := (p.TaskDone && !cur.TaskDone) || (p.Permission && !cur.Permission)
+	enabling := (p.TaskDone && !cur.TaskDone) || (p.Permission && !cur.Permission) || (p.CLICompleted && !cur.CLICompleted)
 	if enabling && !cur.BarkVerified {
 		return errNotifyBarkUnverified
 	}
@@ -100,6 +100,8 @@ func barkKindAllowed(prefs store.NotifyPrefs, dedupe string) bool {
 		return prefs.Permission
 	case strings.HasPrefix(dedupe, "done:"):
 		return prefs.TaskDone
+	case strings.HasPrefix(dedupe, "cli:"):
+		return prefs.CLICompleted
 	default:
 		return true
 	}
@@ -133,6 +135,22 @@ func (s *Service) PushBarkIfAllowed(agentID int64, dedupe, body string) bool {
 	})
 }
 
+// 部分成功需要用户手动核对，即使对话页打开也推送；仍需用户已验证并开启任务通知。
+func (s *Service) notifyLeaderPartialPreempt(agentID int64, actionID string, oldID, targetID int64) bool {
+	if s == nil || s.Store == nil || s.Notify == nil {
+		return false
+	}
+	prefs, err := s.Store.GetNotifyPrefs(context.Background())
+	if err != nil || !prefs.BarkVerified || !prefs.TaskDone {
+		return false
+	}
+	queued, err := s.Store.QueueLeaderNotification(context.Background(), store.LeaderNotificationCandidate{
+		Key: "leader-partial:" + actionID, AgentID: agentID, Title: "Leader 插队需核对",
+		Body: "任务 #" + strconv.FormatInt(oldID, 10) + " 已暂停，但 #" + strconv.FormatInt(targetID, 10) + " 未确认启动；请手动检查并执行队列。", Priority: 100,
+	}, time.Now().UTC())
+	return err == nil && queued
+}
+
 // PushPermissionBarkIfAllowed 推送包含员工、部门、命令摘要和风险的审批卡片。
 func (s *Service) PushPermissionBarkIfAllowed(agentID int64, requestID, summary, risk string) bool {
 	requestID = strings.TrimSpace(requestID)
@@ -159,6 +177,32 @@ func (s *Service) PushTaskDoneBarkIfAllowed(agentID int64, dedupe, question stri
 	card.Icon = s.barkAppIconURL()
 	card.URL = s.barkDeepLink("agent", agentID, "")
 	return s.pushBarkCard(agentID, card)
+}
+
+// PushLeaderTaskDoneBarkIfAllowed 在任务标题下展示 Leader 生成的交付概述。
+func (s *Service) PushLeaderTaskDoneBarkIfAllowed(agentID int64, dedupe, task, summary string) bool {
+	if s == nil || s.Store == nil || s.Notify == nil || agentID <= 0 || strings.TrimSpace(dedupe) == "" || s.agentChatOpen(agentID) {
+		return false
+	}
+	prefs, err := s.Store.GetNotifyPrefs(context.Background())
+	if err != nil || !barkKindAllowed(prefs, "done:"+dedupe) {
+		return false
+	}
+	name, department, durationMS := s.barkAgentIdentity(context.Background(), agentID)
+	card := notify.LeaderTaskDoneCard(name, department, task, summary, durationMS)
+	card.DedupeKey = "done:" + dedupe
+	card.Icon = s.barkAppIconURL()
+	card.URL = s.barkDeepLink("agent", agentID, "")
+	// 标题与正文总长不超过 100 个 Unicode 字符。
+	remaining := 100 - len([]rune(card.Title))
+	if remaining < 0 {
+		remaining = 0
+	}
+	if body := []rune(card.Body); len(body) > remaining {
+		card.Body = string(body[:remaining])
+	}
+	queued, err := s.Store.QueueLeaderNotification(context.Background(), store.LeaderNotificationCandidate{Key: card.DedupeKey, AgentID: agentID, Title: card.Title, Body: card.Body, Priority: 50}, time.Now().UTC())
+	return err == nil && queued
 }
 
 func (s *Service) pushBarkCard(agentID int64, card notify.Card) bool {

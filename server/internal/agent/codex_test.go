@@ -10,6 +10,63 @@ import (
 	"time"
 )
 
+func TestRestrictedCodexArgsBlockBuiltinsOnNewAndResume(t *testing.T) {
+	ctx := WithRestrictedTools(context.Background())
+	for _, args := range [][]string{
+		CodexArgs("/tmp", "q", true, "read-only", ""),
+		codexResumeArgs("/tmp", "q", "read-only", "", "thread", true),
+	} {
+		joined := strings.Join(restrictedCodexArgs(ctx, args), " ")
+		for _, flag := range []string{"--ignore-user-config", "--disable shell_tool", "--disable browser_use", "--disable plugins", "--disable multi_agent"} {
+			if !strings.Contains(joined, flag) {
+				t.Fatalf("missing %s: %s", flag, joined)
+			}
+		}
+	}
+	if got := restrictedCodexArgs(context.Background(), []string{"exec", "q"}); strings.Join(got, " ") != "exec q" {
+		t.Fatalf("normal agent changed: %v", got)
+	}
+}
+
+func TestLeaderCodexKeepsMCPHostWithoutShell(t *testing.T) {
+	ctx := WithMCPRuntime(WithRestrictedTools(context.Background()), MCPRuntimeConfig{LeaderTools: true, CodexOverrides: []string{"mcp_servers.atolla_leader={command=\"/tmp/bridge\"}"}})
+	for _, base := range [][]string{CodexArgs("/tmp", "q", true, "read-only", ""), codexResumeArgs("/tmp", "q", "read-only", "", "thread", true)} {
+		args := appendCodexMCPArgs(ctx, restrictedCodexArgs(ctx, base))
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "--disable code_mode_host") || !strings.Contains(joined, "--disable shell_tool") || !strings.Contains(joined, "--ignore-user-config") || !strings.Contains(joined, "-c mcp_servers.atolla_leader=") {
+			t.Fatalf("Leader MCP host unavailable or shell enabled: %q", args)
+		}
+	}
+	withoutTools := restrictedCodexArgs(WithRestrictedTools(context.Background()), CodexArgs("/tmp", "q", true, "read-only", ""))
+	if !strings.Contains(strings.Join(withoutTools, " "), "--disable code_mode_host") {
+		t.Fatalf("non-tool restricted turn changed: %q", withoutTools)
+	}
+}
+
+func TestRestrictedCodexDoesNotReplayFailedToolTurn(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "fake-codex")
+	marker := filepath.Join(dir, "invocations")
+	// 真实工具动作可能先于 CLI 的失败退出；这时二次启动会重复执行副作用。
+	script := "#!/bin/sh\nprintf 'called\\n' >> '" + marker + "'\nprintf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"test-thread\"}'\nexit 1\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithRestrictedTools(context.Background())
+	_, _, err := CodexAskMetaExPhase(ctx, bin, dir, "", "dispatch", "", nil, 5*time.Second,
+		nil, nil, nil, "", nil, nil, "read-only", "")
+	if err == nil {
+		t.Fatal("failed turn must report CLI error")
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "called\n" {
+		t.Fatalf("restricted tool turn replayed: %q", data)
+	}
+}
+
 func TestParseCodexJSONLCommandAndMessage(t *testing.T) {
 	lines := []string{
 		`{"type":"thread.started","thread_id":"tid-1"}`,
@@ -66,12 +123,57 @@ func TestParseCodexJSONLCommandAndMessage(t *testing.T) {
 	}
 }
 
+func TestApplyCodexItemTimingPairsStartedAndCompletedByItemID(t *testing.T) {
+	started := make(map[string]time.Time)
+	begin := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
+
+	start, ok := ParseCodexJSONLLine([]byte(`{"type":"item.started","item":{"id":"cmd-1","type":"command_execution","command":"npm test","status":"in_progress"}}`))
+	if !ok {
+		t.Fatal("parse command start")
+	}
+	start = applyCodexItemTiming(start, started, begin)
+	if start.Command == nil || start.Command.ItemID != "cmd-1" || start.Command.DurationMS != 0 {
+		t.Fatalf("start event = %#v", start.Command)
+	}
+
+	completed, ok := ParseCodexJSONLLine([]byte(`{"type":"item.completed","item":{"id":"cmd-1","type":"command_execution","command":"npm test","status":"completed","exit_code":0}}`))
+	if !ok {
+		t.Fatal("parse command completion")
+	}
+	completed = applyCodexItemTiming(completed, started, begin.Add(1250*time.Millisecond))
+	if completed.Command == nil || completed.Command.DurationMS != 1250 {
+		t.Fatalf("completed duration = %#v", completed.Command)
+	}
+	if completed.Activity == nil || completed.Activity.DurationMS != 1250 {
+		t.Fatalf("activity duration = %#v", completed.Activity)
+	}
+	if len(started) != 0 {
+		t.Fatalf("completed item still tracked: %#v", started)
+	}
+}
+
 func TestParseCodexJSONLInvalid(t *testing.T) {
 	_, ok := ParseCodexJSONLLine([]byte("not-json"))
 	if ok {
 		t.Fatal("expected false")
 	}
 	_ = json.RawMessage{}
+}
+
+func TestCodexCompletedFileChangesOnly(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want int
+	}{
+		{`{"type":"item.started","item":{"type":"file_change","changes":[{"path":"/work/a.go"}]}}`, 0},
+		{`{"type":"item.completed","item":{"type":"file_change","status":"failed","changes":[{"path":"/work/a.go"}]}}`, 0},
+		{`{"type":"item.completed","item":{"type":"file_change","status":"completed","changes":[{"path":"/work/a.go"}]}}`, 1},
+	} {
+		ev, ok := ParseCodexJSONLLine([]byte(tc.line))
+		if !ok || ev.Activity == nil || len(ev.Activity.ChangedPaths) != tc.want {
+			t.Fatalf("file evidence %+v", ev)
+		}
+	}
 }
 
 func TestParseCodexJSONLReasoningChunk(t *testing.T) {

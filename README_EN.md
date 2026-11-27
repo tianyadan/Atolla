@@ -4,15 +4,14 @@
 
 Run a fleet of digital colleagues on your own machine. Each colleague is a local Claude, Codex, or Cursor Agent. They work inside workspaces you allow, and they ask before doing anything risky.
 
-Current release: **v0.6.10**.
+Current release: **v0.7.0**.
 
-**v0.6.10 highlights:**
-- **Lighter long conversations**: Desktop history is paged, while command runs stay folded and load 50 commands at a time, releasing their content when closed.
-- **Natural history browsing**: Earlier messages enter with a transition, and upward overscroll can still load history when collapsed content leaves no scrollbar.
-- **Denser output layout**: Markdown list spacing is tighter, and long links, code, and tables wrap instead of creating horizontal scrollbars.
-- **Open local files directly**: Local file links can use the system default, Cursor, or VS Code, configurable from Settings.
-- **Per-colleague drafts**: Text and pending images remain isolated per colleague and return when you switch back.
-- **Improved mobile chat**: Opening history is filled more reliably, command runs collapse cleanly, new messages animate in, and image galleries can fall back through the cloud relay.
+**v0.7.0 highlights:**
+- Leader orchestration, per-agent MCP controls, and unified CLI hook notifications.
+- Custom pixel avatar packs across desktop, relay, mobile app, and Dynamic Island with offline fallback.
+- Redesigned settings, colleague management, skill store, and memory book interfaces with redundant app-building and manual pages removed.
+- More reliable desktop and mobile queues, chat recovery, and complete command runtime details with real durations.
+- Corrected Codex and Cursor usage reporting plus stronger multi-engine state synchronization.
 
 ![Atolla architecture](docs/architecture/atolla-architecture.png)
 

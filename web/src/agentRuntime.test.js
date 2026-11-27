@@ -142,3 +142,21 @@ test('runtime detail ignores engine heartbeat and records completed command cont
   assert.equal(runtime.tools[0].summary, 'npm run build')
   assert.equal(runtime.tools[0].status, 'completed')
 })
+
+test('runtime detail preserves every command in the current run', () => {
+  let runtime = beginAgentRuntime(1_000)
+  for (let index = 0; index < 12; index += 1) {
+    runtime = recordRuntimeTool(runtime, {
+      type: 'command',
+      tool_name: 'Bash',
+      summary: `command-${index + 1}`,
+    }, 2_000 + index)
+  }
+
+  const snapshot = agentRuntimeSnapshot(runtime, 3_000)
+  assert.equal(snapshot.tools.length, 12)
+  assert.deepEqual(
+    snapshot.tools.map((tool) => tool.summary),
+    Array.from({ length: 12 }, (_, index) => `command-${index + 1}`),
+  )
+})

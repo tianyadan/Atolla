@@ -64,10 +64,13 @@ type TaskQueueAttachment struct {
 // TaskQueueItemView 队列项 + 可选 Plan 展开快照。
 type TaskQueueItemView struct {
 	store.AgentTaskQueueItem
-	Kind   string              `json:"kind,omitempty"` // task_plan | ""
-	PlanID string              `json:"plan_id,omitempty"`
-	Plan   *ActiveTaskPlanView `json:"plan,omitempty"`
-	Locked bool                `json:"locked,omitempty"` // Plan 不可普通删改
+	Kind            string              `json:"kind,omitempty"` // task_plan | ""
+	PlanID          string              `json:"plan_id,omitempty"`
+	Plan            *ActiveTaskPlanView `json:"plan,omitempty"`
+	Locked          bool                `json:"locked,omitempty"` // Plan 不可普通删改
+	ProgressStatus  string              `json:"progress_status,omitempty"`
+	ProgressSummary string              `json:"progress_summary,omitempty"`
+	ProgressError   string              `json:"progress_error,omitempty"`
 }
 
 // TaskQueueView 列表 API 视图。
@@ -95,6 +98,13 @@ func (s *Service) ListTaskQueue(ctx context.Context, agentID int64) (TaskQueueVi
 			it.Status = store.TaskRunning
 		}
 		row := TaskQueueItemView{AgentTaskQueueItem: it}
+		if it.Status == store.TaskPaused {
+			if progress, err := s.Store.GetLeaderProgress(ctx, it.ID); err == nil && progress != nil {
+				row.ProgressStatus = progress.Status
+				row.ProgressSummary = progress.Summary
+				row.ProgressError = progress.Error
+			}
+		}
 		if planID, title, ok := ParsePlanQueueQuestion(it.Question); ok {
 			row.Kind = "task_plan"
 			row.PlanID = planID
@@ -130,6 +140,10 @@ func (s *Service) beginTaskQueueExecution(ctx context.Context, agentID, taskID i
 		return nil, ErrTaskQueueDispatched
 	}
 	it.Status = store.TaskExecuting
+	if err := s.Store.ReportLeaderTaskExecuting(ctx, taskID); err != nil {
+		// 已取得任务执行权，不可因聊天回执故障重新领取；保留日志供运维排查。
+		log.Printf("leader task executing report task=%d: %v", taskID, err)
+	}
 	return it, nil
 }
 
@@ -250,6 +264,7 @@ func (s *Service) InterruptPreferAgentTask(ctx context.Context, agentID int64, q
 		}
 		if completed {
 			s.writeBackGitHubIdeaTask(running.ID, store.TaskCancelled, "interrupted by user")
+			s.reportLeaderTaskTerminal(ctx, running.ID)
 		}
 	}
 	// 停引擎；不 hold，便于后续仍可续跑用户此前主动入队的项。
@@ -269,6 +284,12 @@ func (s *Service) FinishAgentTaskAndPeekNext(ctx context.Context, agentID, taskI
 		status = store.TaskFailed
 	}
 	if taskID > 0 {
+		if progress, err := s.Store.GetLeaderProgress(ctx, taskID); err != nil {
+			return nil, err
+		} else if progress != nil && progress.Status == "stopping" {
+			// 强制插队正在等待引擎停稳，旧任务不可标 failed/done，也不可出队。
+			return nil, nil
+		}
 		completed, err := s.Store.CompleteAgentTaskRunning(ctx, taskID, status, errText)
 		if err != nil {
 			return nil, err
@@ -279,6 +300,7 @@ func (s *Service) FinishAgentTaskAndPeekNext(ctx context.Context, agentID, taskI
 		}
 		// GitHub Idea 任务在统一终态点回写 Markdown；非插件任务没有绑定，会被快速忽略。
 		s.writeBackGitHubIdeaTask(taskID, status, errText)
+		s.reportLeaderTaskTerminal(ctx, taskID)
 	}
 	// 注意：taskID==0 时禁止 Complete「当前 running」——打断直发后紧急任务已是 running，误收尾会毁掉它
 
@@ -328,6 +350,22 @@ func (s *Service) ContinueAgentTaskQueue(ctx context.Context, agentID int64) (*s
 	return s.Store.ClaimQueuedAgentTask(ctx, agentID)
 }
 
+// ConfirmLeaderTaskResumeFromHistory 是进度失败后的人工兜底；只允许本数字人的暂停任务，
+// 不立即抢占正在运行的任务，下一次出队仍走原子 claim。
+func (s *Service) ConfirmLeaderTaskResumeFromHistory(ctx context.Context, agentID, taskID int64) error {
+	unlock := s.taskQueueLock(agentID)
+	defer unlock()
+	it, err := s.Store.GetAgentTaskQueueItem(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if it == nil || it.AgentID != agentID || it.Status != store.TaskPaused || IsPlanQueueItem(it) {
+		return fmt.Errorf("待续任务已变化，请刷新后重试")
+	}
+	_, err = s.Store.ConfirmLeaderResumeFromHistory(ctx, agentID, taskID)
+	return err
+}
+
 // CancelAgentTaskQueueItem 取消 queued/paused。Plan 原子项不可普通取消。
 func (s *Service) CancelAgentTaskQueueItem(ctx context.Context, agentID, taskID int64) error {
 	unlock := s.taskQueueLock(agentID)
@@ -347,6 +385,46 @@ func (s *Service) CancelAgentTaskQueueItem(ctx context.Context, agentID, taskID 
 		return fmt.Errorf("task not cancellable")
 	}
 	s.writeBackGitHubIdeaTask(taskID, store.TaskCancelled, "cancelled by user")
+	s.reportLeaderTaskTerminal(ctx, taskID)
+	return nil
+}
+
+// reportLeaderTaskTerminal 只负责尽力提交平台回执；任务终态不能因通知失败而回滚。
+// reported_at 与消息同事务提交，重复入口和启动补偿都不会产生第二条通知。
+func (s *Service) reportLeaderTaskTerminal(ctx context.Context, taskID int64) {
+	if taskID <= 0 {
+		return
+	}
+	if _, err := s.Store.ReportLeaderTaskTerminal(context.WithoutCancel(ctx), taskID); err != nil {
+		log.Printf("leader task terminal report task=%d: %v", taskID, err)
+	}
+}
+
+// PrioritizeAgentTaskNext 只改变下一项执行顺序，绝不打断当前任务。
+func (s *Service) PrioritizeAgentTaskNext(ctx context.Context, agentID, taskID int64) error {
+	unlock := s.taskQueueLock(agentID)
+	defer unlock()
+	it, err := s.Store.GetAgentTaskQueueItem(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if it == nil || it.AgentID != agentID || (it.Status != store.TaskQueued && it.Status != store.TaskPaused) {
+		return fmt.Errorf("task not pending")
+	}
+	if IsPlanQueueItem(it) {
+		return fmt.Errorf("计划任务不可调整顺序")
+	}
+	rank, err := s.Store.NextAgentTaskPauseRank(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	ok, err := s.Store.PrioritizeAgentTask(ctx, agentID, taskID, rank)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("task not pending")
+	}
 	return nil
 }
 
@@ -383,6 +461,25 @@ func (s *Service) ClearAgentTaskQueueDone(ctx context.Context, agentID int64) er
 
 // RepairAgentTaskQueueOnBoot 假 running → paused，并 hold（不自动跑）。
 func (s *Service) RepairAgentTaskQueueOnBoot(ctx context.Context) {
+	if ids, err := s.Store.ListUnreportedLeaderTasks(ctx); err != nil {
+		log.Printf("leader terminal report scan: %v", err)
+	} else {
+		for _, taskID := range ids {
+			if _, err := s.Store.ReportLeaderTaskTerminal(ctx, taskID); err != nil {
+				log.Printf("leader terminal report repair task=%d: %v", taskID, err)
+			}
+		}
+	}
+	if count, err := s.Store.MarkInterruptedLeaderActions(ctx); err != nil {
+		log.Printf("leader action boot repair: %v", err)
+	} else if count > 0 {
+		log.Printf("leader actions: %d interrupted requests need manual review", count)
+	}
+	if count, err := s.Store.FailInterruptedLeaderStops(ctx); err != nil {
+		log.Printf("leader progress boot repair: %v", err)
+	} else if count > 0 {
+		log.Printf("leader progress: %d unfinished stops require manual review", count)
+	}
 	n, agentIDs, err := s.Store.DemoteRunningAgentTasksToPaused(ctx)
 	if err != nil {
 		log.Printf("task queue boot repair: %v", err)
@@ -393,6 +490,32 @@ func (s *Service) RepairAgentTaskQueueOnBoot(ctx context.Context) {
 	}
 	if n > 0 {
 		log.Printf("task queue: demoted %d running -> paused on %d agents (held until continue)", n, len(agentIDs))
+	}
+	pending, err := s.Store.ListPendingLeaderProgress(ctx)
+	if err != nil {
+		log.Printf("leader progress pending scan: %v", err)
+		return
+	}
+	// 全量恢复，但固定 worker 数，避免积压进度项造成启动时的 goroutine/数据库尖峰。
+	if len(pending) > 0 {
+		go func() {
+			jobs := make(chan int64)
+			var workers sync.WaitGroup
+			for i := 0; i < 4; i++ {
+				workers.Add(1)
+				go func() {
+					defer workers.Done()
+					for taskID := range jobs {
+						s.collectLeaderProgress(context.Background(), taskID)
+					}
+				}()
+			}
+			for _, taskID := range pending {
+				jobs <- taskID
+			}
+			close(jobs)
+			workers.Wait()
+		}()
 	}
 }
 
@@ -478,6 +601,7 @@ func (s *Service) StopManagedAndHoldQueue(agentID int64) bool {
 	if cur, _ := s.Store.GetRunningAgentTask(ctx, agentID); cur != nil {
 		if completed, _ := s.Store.CompleteAgentTaskRunning(ctx, cur.ID, store.TaskCancelled, "stopped by user"); completed {
 			s.writeBackGitHubIdeaTask(cur.ID, store.TaskCancelled, "stopped by user")
+			s.reportLeaderTaskTerminal(ctx, cur.ID)
 		}
 	}
 	unlock()

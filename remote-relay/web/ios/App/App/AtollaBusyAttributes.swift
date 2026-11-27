@@ -20,6 +20,10 @@ struct AtollaBusyAttributes: ActivityAttributes {
     var workStatus: String
     var deepLink: String
     var jellyColor: String
+    /// App Group 中已预取的自定义头像不可变引用；空值回退系统水母。
+    var avatarPackId: String
+    var avatarPackVersion: Int
+    var avatarPackChecksum: String
     /// 任务规划进度 0…100（task_plan 重点模式）
     var progress: Int
     var planPhase: String

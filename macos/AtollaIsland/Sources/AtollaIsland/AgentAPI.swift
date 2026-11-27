@@ -15,6 +15,8 @@ struct IslandEvent: Identifiable, Codable, Equatable {
   let agent_name: String
   let status: String
   let jelly_color: String?
+  let avatar_pack_id: String?
+  let avatar_pack_version: Int?
   let group_name: String?
   let occurred_at: String
   let duration_ms: Int?

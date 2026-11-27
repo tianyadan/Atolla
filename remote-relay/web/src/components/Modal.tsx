@@ -6,15 +6,16 @@ type Props = {
   children: ReactNode
   onClose: () => void
   footer?: ReactNode
+  className?: string
 }
 
 /** Kimi-style centered modal (mask + card) — no window.confirm */
-export function Modal({ open, title, children, onClose, footer }: Props) {
+export function Modal({ open, title, children, onClose, footer, className }: Props) {
   if (!open) return null
   return (
     <div className="modal-mask" role="presentation" onClick={onClose}>
       <div
-        className="modal-card"
+        className={`modal-card${className ? ` ${className}` : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}

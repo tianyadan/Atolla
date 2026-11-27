@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -59,6 +61,7 @@ func (h *Handler) AdminAgentsCreate(c *gin.Context) {
 	var body struct {
 		Name                string  `json:"name"`
 		JobRole             string  `json:"job_role"`
+		PreferredWorkDir    string  `json:"preferred_work_dir"`
 		Engine              string  `json:"engine"`
 		ContextWindowTokens *int64  `json:"context_window_tokens"`
 		Model               *string `json:"model"`
@@ -73,6 +76,8 @@ func (h *Handler) AdminAgentsCreate(c *gin.Context) {
 		ScheduleCron        string  `json:"schedule_cron"`
 		ScheduleLabel       string  `json:"schedule_label"`
 		JellyColor          *string `json:"jelly_color"`
+		AvatarPackID        *string `json:"avatar_pack_id"`
+		AvatarPackVersion   *int    `json:"avatar_pack_version"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
@@ -104,20 +109,22 @@ func (h *Handler) AdminAgentsCreate(c *gin.Context) {
 	cron := strings.TrimSpace(body.ScheduleCron)
 	label := strings.TrimSpace(body.ScheduleLabel)
 	jobRole := strings.TrimSpace(body.JobRole)
+	preferredWorkDir := strings.TrimSpace(body.PreferredWorkDir)
 	var modelPtr *string
 	if body.Model != nil {
 		m := strings.TrimSpace(*body.Model)
 		modelPtr = &m
 	}
 	in := store.ManagedAgentInput{
-		Name: name, JobRole: &jobRole, Engine: engine, ContextWindowTokens: body.ContextWindowTokens, Model: modelPtr, BinPath: strings.TrimSpace(body.BinPath), RulesPrompt: body.RulesPrompt,
+		Name: name, JobRole: &jobRole, PreferredWorkDir: &preferredWorkDir, Engine: engine, ContextWindowTokens: body.ContextWindowTokens, Model: modelPtr, BinPath: strings.TrimSpace(body.BinPath), RulesPrompt: body.RulesPrompt,
 		AllowWrite: body.AllowWrite, AllowNetwork: body.AllowNetwork, AllowRm: body.AllowRm, AllowBrowser: body.AllowBrowser,
 		WorkspacePath: &ws, ScheduleEnabled: &se, ScheduleCron: &cron, ScheduleLabel: &label,
-		JellyColor: body.JellyColor,
+		JellyColor:   body.JellyColor,
+		AvatarPackID: body.AvatarPackID, AvatarPackVersion: body.AvatarPackVersion,
 	}
 	id, err := h.svc.Store.CreateManagedAgent(c.Request.Context(), in)
 	if err != nil {
-		if err == store.ErrInvalidJellyColor {
+		if err == store.ErrInvalidJellyColor || err == store.ErrInvalidPreferredWorkDir {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
@@ -141,9 +148,11 @@ func (h *Handler) AdminAgentsCopy(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Name       string  `json:"name"`
-		AvatarURL  string  `json:"avatar_url"`
-		JellyColor *string `json:"jelly_color"`
+		Name              string  `json:"name"`
+		AvatarURL         string  `json:"avatar_url"`
+		JellyColor        *string `json:"jelly_color"`
+		AvatarPackID      *string `json:"avatar_pack_id"`
+		AvatarPackVersion *int    `json:"avatar_pack_version"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
@@ -162,13 +171,13 @@ func (h *Handler) AdminAgentsCopy(c *gin.Context) {
 		norm := store.NormalizeJellyColor(*body.JellyColor)
 		body.JellyColor = &norm
 	}
-	a, err := h.svc.CopyManagedAgent(c.Request.Context(), id, name, strings.TrimSpace(body.AvatarURL), body.JellyColor)
+	a, err := h.svc.CopyManagedAgentWithAvatar(c.Request.Context(), id, name, strings.TrimSpace(body.AvatarURL), body.JellyColor, body.AvatarPackID, body.AvatarPackVersion)
 	if err != nil {
 		if service.IsInitializingConflict(err) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
-		if err == store.ErrInvalidJellyColor {
+		if err == store.ErrInvalidJellyColor || err == store.ErrInvalidPreferredWorkDir {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
@@ -275,6 +284,7 @@ func (h *Handler) AdminAgentsUpdate(c *gin.Context) {
 	in.AllowBrowser = parseBoolPtr("allow_browser")
 	// 岗位是智能调度的硬约束；显式传空字符串表示清除岗位。
 	in.JobRole = parseStrPtr("job_role")
+	in.PreferredWorkDir = parseStrPtr("preferred_work_dir")
 	in.WorkspacePath = parseStrPtr("workspace_path")
 	in.ScheduleEnabled = parseBoolPtr("schedule_enabled")
 	in.ScheduleCron = parseStrPtr("schedule_cron")
@@ -291,6 +301,22 @@ func (h *Handler) AdminAgentsUpdate(c *gin.Context) {
 			return
 		}
 		in.JellyColor = &norm
+	}
+	if v, ok := body["avatar_pack_id"]; ok {
+		var packID string
+		if json.Unmarshal(v, &packID) != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid avatar_pack_id"})
+			return
+		}
+		in.AvatarPackID = &packID
+	}
+	if v, ok := body["avatar_pack_version"]; ok {
+		var version int
+		if json.Unmarshal(v, &version) != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid avatar_pack_version"})
+			return
+		}
+		in.AvatarPackVersion = &version
 	}
 
 	// 换工作区时保留引擎 session / 对话，并迁移 projects/ 记忆
@@ -349,40 +375,6 @@ func (h *Handler) AdminAgentsBatchDelete(c *gin.Context) {
 		h.svc.Sched.Reload(c.Request.Context())
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "failed": failed})
-}
-
-// AdminAgentsSetReceptionist 设为唯一前台助理。
-func (h *Handler) AdminAgentsSetReceptionist(c *gin.Context) {
-	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
-	if id <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
-		return
-	}
-	if err := h.svc.Store.SetReceptionist(c.Request.Context(), id); err != nil {
-		if err == sql.ErrNoRows {
-			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	a, _ := h.svc.Store.GetManagedAgent(c.Request.Context(), id)
-	c.JSON(http.StatusOK, a)
-}
-
-// AdminAgentsClearReceptionist 取消前台助理（仅当当前为该人时）。
-func (h *Handler) AdminAgentsClearReceptionist(c *gin.Context) {
-	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
-	cur, _ := h.svc.Store.GetReceptionist(c.Request.Context())
-	if cur == nil || cur.ID != id {
-		c.JSON(http.StatusOK, gin.H{"ok": true})
-		return
-	}
-	if err := h.svc.Store.SetReceptionist(c.Request.Context(), 0); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 // AdminAgentsMessages 当前对话消息(分页:默认最新 20 条;before_id 上翻更早)。
@@ -502,6 +494,7 @@ func (h *Handler) AdminAgentsAsk(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	var body struct {
 		Question     string `json:"question"`
+		RequestID    string `json:"request_id"`
 		TaskID       int64  `json:"task_id"`
 		ResumePrefix bool   `json:"resume_prefix"`
 		Locale       string `json:"locale"`
@@ -571,6 +564,81 @@ func (h *Handler) AdminAgentsAsk(c *gin.Context) {
 		live = false
 		sinkMu.Unlock()
 	}
+	// Leader 的模型回合独立于 HTTP；SSE 只投递已落库的对话气泡，不转发原始 CLI 日志。
+	if leaderID, err := h.svc.Store.GetLeaderAgentID(c.Request.Context()); err == nil && leaderID == id && body.TaskID == 0 {
+		requestID := strings.TrimSpace(body.RequestID)
+		if requestID == "" {
+			requestID = fmt.Sprintf("ask-%d", time.Now().UnixNano())
+		}
+		sendEvent(map[string]any{"type": "leader_pending", "request_id": requestID})
+		type askResult struct {
+			text   string
+			userID int64
+			err    error
+		}
+		finished := make(chan askResult, 1)
+		go func() {
+			text, userID, askErr := h.svc.AskLeaderQuick(context.Background(), id, convID, requestID, body.Question, atts, c.GetString("admin_user"), body.Locale)
+			finished <- askResult{text, userID, askErr}
+		}()
+		// 同一请求的 stage/message_id 是幂等索引：先写库再推 SSE，断线后时间线仍可恢复。
+		ticker := time.NewTicker(150 * time.Millisecond)
+		defer ticker.Stop()
+		seen := map[int64]bool{}
+		askReturned := false
+		var askErr error
+		var userID int64
+		for {
+			// AskLeaderQuick 先校验 request_id 与 actor/会话的绑定；校验前绝不查询旧气泡。
+			if !askReturned {
+				select {
+				case <-clientCtx.Done():
+					detachSink()
+					return
+				case result := <-finished:
+					askReturned, askErr, userID = true, result.err, result.userID
+				case <-ticker.C:
+				}
+				if !askReturned {
+					continue
+				}
+			}
+			if askErr != nil {
+				sendEvent(map[string]any{"type": "leader_error", "message": askErr.Error(), "request_id": requestID, "user_message_id": userID})
+				break
+			}
+			stages, stageErr := h.svc.Store.ListLeaderVisibleStages(clientCtx, convID, requestID)
+			if stageErr == nil {
+				for _, stage := range stages {
+					if seen[stage.MessageID] {
+						continue
+					}
+					seen[stage.MessageID] = true
+					if stage.Stage == "quick" {
+						sendEvent(map[string]any{"type": "leader_fast", "content": stage.Content, "message_id": stage.MessageID, "request_id": requestID})
+					} else {
+						sendEvent(map[string]any{"type": "leader_message", "content": stage.Content, "stage": stage.Stage, "message_id": stage.MessageID, "meta_json": stage.MetaJSON, "request_id": requestID})
+					}
+				}
+			}
+			state, stateErr := h.svc.Store.LeaderChatRequestState(clientCtx, requestID)
+			if stateErr == nil && (state == "done" || state == "failed") && stageErr == nil {
+				sendEvent(map[string]any{"type": "done", "conversation_id": convID, "request_id": requestID})
+				break
+			}
+			if stageErr != nil {
+				sendEvent(map[string]any{"type": "leader_error", "message": "读取对话进度失败", "request_id": requestID})
+				break
+			}
+			select {
+			case <-clientCtx.Done():
+				detachSink()
+				return
+			case <-ticker.C:
+			}
+		}
+		return
+	}
 
 	sub := h.svc.Perms.Subscribe()
 	defer h.svc.Perms.Unsubscribe(sub)
@@ -633,6 +701,7 @@ func (h *Handler) AdminAgentsAsk(c *gin.Context) {
 	defer stopForward()
 
 	askDone := make(chan struct{})
+	actor := c.GetString("admin_user")
 	go func() {
 		defer close(askDone)
 		msg, askErr := h.svc.AskManagedWithTask(context.Background(), id, body.Question, atts, func(ev map[string]any) {
@@ -645,7 +714,7 @@ func (h *Handler) AdminAgentsAsk(c *gin.Context) {
 				}
 			}
 			sendEvent(ev)
-		}, service.AskUserFacingOpts{TaskID: body.TaskID, ResumePrefix: body.ResumePrefix, Locale: body.Locale})
+		}, service.AskUserFacingOpts{TaskID: body.TaskID, ResumePrefix: body.ResumePrefix, Locale: body.Locale, Actor: actor})
 		if askErr != nil {
 			sendEvent(map[string]interface{}{"type": "error", "message": askErr.Error()})
 			return

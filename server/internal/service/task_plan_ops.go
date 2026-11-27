@@ -229,6 +229,7 @@ func (s *Service) AbortTaskPlanRun(ctx context.Context, agentID int64, planID st
 	if tp.queueItemID > 0 {
 		if completed, _ := s.Store.CompleteAgentTaskRunning(ctx, tp.queueItemID, store.TaskCancelled, "用户终止计划"); completed {
 			s.writeBackGitHubIdeaTask(tp.queueItemID, store.TaskCancelled, "用户终止计划")
+			s.reportLeaderTaskTerminal(ctx, tp.queueItemID)
 		}
 	}
 	s.PushAgentsMirrorNow()
@@ -329,6 +330,7 @@ func (s *Service) runConfirmedTaskPlan(agentID int64, planID string, queueItemID
 			if queueItemID > 0 {
 				if completed, _ := s.Store.CompleteAgentTaskRunning(ctx, queueItemID, store.TaskFailed, askErr.Error()); completed {
 					s.writeBackGitHubIdeaTask(queueItemID, store.TaskFailed, askErr.Error())
+					s.reportLeaderTaskTerminal(ctx, queueItemID)
 				}
 			}
 			s.PushAgentsMirrorNow()
@@ -348,6 +350,7 @@ func (s *Service) runConfirmedTaskPlan(agentID int64, planID string, queueItemID
 	if queueItemID > 0 {
 		if completed, _ := s.Store.CompleteAgentTaskRunning(ctx, queueItemID, store.TaskDone, ""); completed {
 			s.writeBackGitHubIdeaTask(queueItemID, store.TaskDone, "")
+			s.reportLeaderTaskTerminal(ctx, queueItemID)
 		}
 	}
 	s.PushAgentsMirrorNow()

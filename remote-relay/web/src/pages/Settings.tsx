@@ -137,7 +137,7 @@ export function SettingsPage() {
         <SettingsGroup title={t('settings.section.preferences')}>
           <SettingsRow
             icon={<SettingsIconBell />}
-            title={t('settings.preferencesNotifyJev')}
+            title={t('settings.preferencesNotify')}
             onClick={() => navigate('/settings/preferences')}
           />
         </SettingsGroup>

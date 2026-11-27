@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { JellyAvatar } from '../jelly/JellyAvatar'
+import type { AvatarPackRef } from '../jelly/avatarPack'
 
 /** Claude CLI 风格轮换文案（与 PC RunStatus 一致） */
 const THINKING_PHRASES = [
@@ -24,6 +25,8 @@ type Props = {
   color: string
   /** 任务开始 unix 秒；缺省则从挂载时刻起算 */
   runStartedAt?: number | null
+  instanceId?: string
+  pack?: AvatarPackRef | null
 }
 
 /** 已运行秒数文案，如 12s / 1m5s */
@@ -36,7 +39,7 @@ function formatRunSec(sec: number): string {
 }
 
 /** 发送后等待回复：小水母上下浮动 + 轮换 loading 文案 + 运行秒数 */
-export function ChatThinkingTip({ color, runStartedAt }: Props) {
+export function ChatThinkingTip({ color, runStartedAt, instanceId, pack }: Props) {
   const [phraseIdx, setPhraseIdx] = useState(0)
   const [mountedAt] = useState(() => Math.floor(Date.now() / 1000))
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000))
@@ -65,6 +68,8 @@ export function ChatThinkingTip({ color, runStartedAt }: Props) {
   return (
     <div className="chat-thinking" aria-live="polite">
       <JellyAvatar
+        instanceId={instanceId}
+        pack={pack}
         className="chat-thinking-jelly"
         color={color}
         size={18}

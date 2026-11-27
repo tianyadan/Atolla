@@ -29,8 +29,9 @@ CREATE TABLE IF NOT EXISTS conversations (
   user_ip     VARCHAR(64)   NOT NULL,
   mode       VARCHAR(16)    NOT NULL DEFAULT 'single',  -- single / chat
   agent_id   INTEGER        NULL,
-  visitor_id INTEGER        NULL,
   engine_session_id     VARCHAR(512) NULL,
+  leader_engine_session_id VARCHAR(512) NULL,
+  leader_tool_session_id VARCHAR(512) NULL,
   engine_used_tokens    INTEGER NOT NULL DEFAULT 0,
   engine_window_tokens  INTEGER NOT NULL DEFAULT 0,
   engine_total_tokens   INTEGER NOT NULL DEFAULT 0,
@@ -53,8 +54,11 @@ CREATE TABLE IF NOT EXISTS managed_agents (
   name            VARCHAR(128)   NOT NULL,
   avatar_url      VARCHAR(512)   NULL,
   jelly_color     VARCHAR(16)    NOT NULL DEFAULT '', -- orange|yellow|blue|green|purple|red|cyan|teal|pink|lime|coral|sky
+  avatar_pack_id  VARCHAR(64)    NOT NULL DEFAULT '',
+  avatar_pack_version INTEGER    NOT NULL DEFAULT 0,
   folder_id       INTEGER         NULL,
   job_role        VARCHAR(64)    NOT NULL DEFAULT '', -- 调度岗位（单选）
+  preferred_work_dir VARCHAR(1024) NOT NULL DEFAULT '', -- Leader 派发参考目录，非权限边界
   engine          VARCHAR(32)    NOT NULL,           -- claude | codex | agent
   context_window_tokens INTEGER NOT NULL DEFAULT 1000000, -- display denominator only
   bin_path        VARCHAR(512)   NOT NULL DEFAULT '',
@@ -71,7 +75,6 @@ CREATE TABLE IF NOT EXISTS managed_agents (
   schedule_cron   VARCHAR(128)   NOT NULL DEFAULT '',
   schedule_label  VARCHAR(128)   NOT NULL DEFAULT '',
   status          VARCHAR(32)    NOT NULL DEFAULT 'idle', -- idle|running|waiting|error
-  is_receptionist INTEGER        NOT NULL DEFAULT 0,
   conversation_id INTEGER         NULL,
   cloned_from_id  INTEGER         NULL,
   last_error      TEXT           NULL,
@@ -84,6 +87,40 @@ CREATE TABLE IF NOT EXISTS managed_agents (
   run_started_at DATETIME       NULL,
   created_at DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS avatar_packs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pack_id VARCHAR(64) NOT NULL UNIQUE,
+  name VARCHAR(128) NOT NULL,
+  author VARCHAR(128) NOT NULL DEFAULT '',
+  license VARCHAR(255) NOT NULL DEFAULT '',
+  sync_status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  sync_error TEXT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS avatar_pack_versions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pack_id VARCHAR(64) NOT NULL,
+  version INTEGER NOT NULL,
+  source_version VARCHAR(64) NOT NULL DEFAULT '',
+  package_checksum VARCHAR(64) NOT NULL UNIQUE,
+  file_checksums_json TEXT NOT NULL,
+  frame_size INTEGER NOT NULL DEFAULT 48,
+  storage_path VARCHAR(1024) NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(pack_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS avatar_pack_tombstones (
+  pack_id VARCHAR(64) PRIMARY KEY,
+  sync_status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  sync_error TEXT NOT NULL DEFAULT '',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- 消息
@@ -132,6 +169,7 @@ CREATE TABLE IF NOT EXISTS command_audits (
   risk            VARCHAR(16)   DEFAULT '',
   meaning         TEXT          NULL,
   note            TEXT          NULL,
+  duration_ms     INTEGER       NOT NULL DEFAULT 0,
   created_at DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -173,18 +211,6 @@ CREATE TABLE IF NOT EXISTS test_server_allowed_ips (
   enabled    INTEGER      NOT NULL DEFAULT 1,
   created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(ip)
-);
-
-
-
--- 网络域名白名单（同步到本机 Cursor/Claude/Codex 沙箱）
-CREATE TABLE IF NOT EXISTS network_allowlist (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  pattern    VARCHAR(255) NOT NULL,
-  source     VARCHAR(32)  NOT NULL DEFAULT 'admin',
-  agent_id   INTEGER       NULL,
-  created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(pattern)
 );
 
 
@@ -270,17 +296,6 @@ CREATE TABLE IF NOT EXISTS agent_memories (
   created_at DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- v0.3.4 前台访客
-CREATE TABLE IF NOT EXISTS visitors (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  public_id               VARCHAR(64)  NOT NULL,
-  name                    VARCHAR(64)  NOT NULL,
-  current_conversation_id INTEGER       NULL,
-  created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  last_seen_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(public_id)
-);
-
 -- v0.4.0 技能商店目录 + 按数字人安装
 CREATE TABLE IF NOT EXISTS skill_catalog (
   id VARCHAR(64) PRIMARY KEY,
@@ -313,6 +328,17 @@ CREATE TABLE IF NOT EXISTS agent_skill_installs (
   installed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (agent_id, skill_id));
+
+-- Agent 级 MCP 策略：只保存启停/移除决策，不复制 CLI 配置或密钥。
+CREATE TABLE IF NOT EXISTS agent_mcp_policies (
+  agent_id INTEGER NOT NULL,
+  engine VARCHAR(32) NOT NULL,
+  mcp_name VARCHAR(191) NOT NULL,
+  state VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (agent_id, engine, mcp_name),
+  FOREIGN KEY (agent_id) REFERENCES managed_agents(id) ON DELETE CASCADE);
 
 -- v0.4.1 数据库技能多数据源（密码 AES 密文）
 CREATE TABLE IF NOT EXISTS agent_db_sources (
@@ -443,3 +469,28 @@ CREATE INDEX IF NOT EXISTS idx_task_dispatch_source ON task_dispatches (source_t
 CREATE INDEX IF NOT EXISTS idx_task_dispatch_status ON task_dispatches (status, created_at);
 CREATE INDEX IF NOT EXISTS idx_task_dispatch_agent ON task_dispatches (assigned_agent_id, status);
 CREATE INDEX IF NOT EXISTS idx_task_dispatch_parent ON task_dispatches (parent_dispatch_id);
+
+-- Atolla 多 Agent CLI 完成通知适配器与幂等回执
+CREATE TABLE IF NOT EXISTS cli_hook_adapters (
+  provider VARCHAR(32) PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  detected INTEGER NOT NULL DEFAULT 0,
+  capability_status VARCHAR(32) NOT NULL DEFAULT 'unknown',
+  cli_version VARCHAR(128) NOT NULL DEFAULT '',
+  config_path VARCHAR(1024) NOT NULL DEFAULT '',
+  managed_entry_hash VARCHAR(128) NOT NULL DEFAULT '',
+  last_event_at DATETIME NULL,
+  last_check_at DATETIME NULL,
+  last_error TEXT NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS cli_hook_event_receipts (
+  event_id VARCHAR(191) PRIMARY KEY,
+  provider VARCHAR(32) NOT NULL,
+  event_type VARCHAR(32) NOT NULL,
+  status VARCHAR(16) NOT NULL,
+  notify_result VARCHAR(32) NOT NULL DEFAULT 'pending',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_cli_hook_receipts_created ON cli_hook_event_receipts (created_at);

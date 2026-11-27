@@ -13,6 +13,7 @@ import { createDeviceRouter } from './routes/device.js'
 import { createSiteRouter } from './routes/site.js'
 import { createMetaRouter } from './routes/meta.js'
 import { createGitHubWebhookRouter } from './routes/githubWebhook.js'
+import { cleanupExpiredAvatarPackVersions } from './avatarPacks.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -58,6 +59,8 @@ function attachWebUi(app: Express): void {
 /** Build Express app with health and site auth routes */
 export function createApp(db: RelayDatabase): Express {
   const app = express()
+  // 启动时清理过期墓碑；仅处理数据库登记的精确目录。
+  cleanupExpiredAvatarPackVersions(db)
   if (isRelayTrustProxyEnabled()) {
     app.set('trust proxy', 1)
   }

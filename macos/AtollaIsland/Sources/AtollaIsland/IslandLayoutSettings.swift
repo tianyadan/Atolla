@@ -75,14 +75,15 @@ final class IslandLayoutSettingsModel: ObservableObject {
     snapshot: IslandLayoutSettingsSnapshot,
     onUpdate: @escaping (IslandLayoutSettingField, Double) -> IslandLayoutSettingsSnapshot,
     onToggleAspectRatio: @escaping () -> IslandLayoutSettingsSnapshot,
-    onChangeMode: @escaping (IslandDisplayMode) -> IslandLayoutSettingsSnapshot = { _ in snapshot },
-    onChangeDisplay: @escaping (String) -> IslandLayoutSettingsSnapshot = { _ in snapshot }
+    onChangeMode: ((IslandDisplayMode) -> IslandLayoutSettingsSnapshot)? = nil,
+    onChangeDisplay: ((String) -> IslandLayoutSettingsSnapshot)? = nil
   ) {
     self.snapshot = snapshot
     self.onUpdate = onUpdate
     self.onToggleAspectRatio = onToggleAspectRatio
-    self.onChangeMode = onChangeMode
-    self.onChangeDisplay = onChangeDisplay
+    // 默认回调在初始化器内部捕获参数，兼容 Swift 6 对默认参数作用域的严格检查。
+    self.onChangeMode = onChangeMode ?? { _ in snapshot }
+    self.onChangeDisplay = onChangeDisplay ?? { _ in snapshot }
   }
 
   func draftBinding(for field: IslandLayoutSettingField) -> Binding<Double> {

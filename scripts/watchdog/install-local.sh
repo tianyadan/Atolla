@@ -111,6 +111,9 @@ mkdir -p "$ROOT/server/bin"
 if [ ! -x "$ROOT/server/bin/avatar-hook" ]; then
   (cd "$ROOT/server" && go build -o bin/avatar-hook ./cmd/avatar-hook) 2>/dev/null || true
 fi
+if [ ! -x "$ROOT/server/bin/atolla-cli-hook" ]; then
+  (cd "$ROOT/server" && go build -o bin/atolla-cli-hook ./cmd/atolla-cli-hook) 2>/dev/null || true
+fi
 (cd "$ROOT/server" && go build -o "$STATE_DIR/bin/atolla" .)
 chmod +x "$STATE_DIR/bin/atolla"
 

@@ -28,9 +28,10 @@ end
 
 attrs_ref = ensure_file(app_group, 'AtollaBusyAttributes.swift')
 plugin_ref = ensure_file(app_group, 'AtollaIslandPlugin.swift')
+avatar_plugin_ref = ensure_file(app_group, 'AtollaAvatarPackPlugin.swift')
 
 # App target 加入插件源（若尚未加入）
-[attrs_ref, plugin_ref].each do |ref|
+[attrs_ref, plugin_ref, avatar_plugin_ref].each do |ref|
   next if app_target.source_build_phase.files_references.include?(ref)
 
   app_target.add_file_references([ref])
@@ -78,8 +79,9 @@ widget.build_configurations.each do |config|
   s['CODE_SIGN_STYLE'] = 'Automatic'
   s['DEVELOPMENT_TEAM'] = TEAM
   s['SWIFT_VERSION'] = '5.0'
-  s['MARKETING_VERSION'] = '1.0.3'
-  s['CURRENT_PROJECT_VERSION'] = '3'
+  # 与主 App 同步，重复生成小组件工程时不回退版本。
+  s['MARKETING_VERSION'] = '0.2.8'
+  s['CURRENT_PROJECT_VERSION'] = '5'
   s['GENERATE_INFOPLIST_FILE'] = 'NO'
   s['LD_RUNPATH_SEARCH_PATHS'] = '$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks'
   s['SKIP_INSTALL'] = 'YES'

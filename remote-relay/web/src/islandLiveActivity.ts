@@ -22,6 +22,9 @@ export type NativeIslandItem = {
   workStatus: string
   deepLink: string
   jellyColor: string
+  avatarPackId: string
+  avatarPackVersion: number
+  avatarPackChecksum: string
   progress: number
   planPhase: string
   planStepTitle: string
@@ -67,6 +70,9 @@ function toNativeItems(presentation: IslandPresentation): NativeIslandItem[] {
       workStatus: event.workStatus ?? event.summary ?? '',
       deepLink: islandEventDeepLink(event),
       jellyColor: event.jellyColor ?? 'blue',
+      avatarPackId: event.avatarPackId ?? '',
+      avatarPackVersion: event.avatarPackVersion ?? 0,
+      avatarPackChecksum: event.avatarPackChecksum ?? '',
       progress: plan?.progress ?? 0,
       planPhase: plan?.phase ?? '',
       planStepTitle: plan?.message || plan?.taskName || '',

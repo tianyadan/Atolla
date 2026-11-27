@@ -7,6 +7,15 @@ export function conversationNeedsActivation(item = {}) {
   return !item.active
 }
 
+/** Leader 固定入口要打开它自己的线程：优先当前活动会话，否则取最近更新的一条。 */
+export function pickLeaderConversation(items = [], leaderAgentId = 0) {
+  const id = Number(leaderAgentId) || 0
+  if (!id) return null
+  const mine = (items || []).filter((item) => Number(item?.agent_id) === id)
+  if (!mine.length) return null
+  return mine.find((item) => item.active) || sortConversationSummaries(mine)[0] || null
+}
+
 export function filterConversationSummaries(items = [], query = '') {
   const q = String(query).trim().toLocaleLowerCase()
   if (!q) return items

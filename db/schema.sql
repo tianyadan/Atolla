@@ -35,8 +35,9 @@ CREATE TABLE IF NOT EXISTS conversations (
   user_ip     VARCHAR(64)   NOT NULL,
   mode       VARCHAR(16)    NOT NULL DEFAULT 'single',  -- single / chat
   agent_id   BIGINT        NULL,
-  visitor_id BIGINT        NULL,
   engine_session_id     VARCHAR(512) NULL,
+  leader_engine_session_id VARCHAR(512) NULL,
+  leader_tool_session_id VARCHAR(512) NULL,
   engine_used_tokens    BIGINT NOT NULL DEFAULT 0,
   engine_window_tokens  BIGINT NOT NULL DEFAULT 0,
   engine_total_tokens   BIGINT NOT NULL DEFAULT 0,
@@ -64,8 +65,11 @@ CREATE TABLE IF NOT EXISTS managed_agents (
   name            VARCHAR(128)   NOT NULL,
   avatar_url      VARCHAR(512)   NULL,
   jelly_color     VARCHAR(16)    NOT NULL DEFAULT '', -- orange|yellow|blue|green|purple|red|cyan|teal|pink|lime|coral|sky
+  avatar_pack_id  VARCHAR(64)    NOT NULL DEFAULT '',
+  avatar_pack_version INT        NOT NULL DEFAULT 0,
   folder_id       BIGINT         NULL,
   job_role        VARCHAR(64)    NOT NULL DEFAULT '', -- 调度岗位（单选）
+  preferred_work_dir VARCHAR(1024) NOT NULL DEFAULT '', -- Leader 派发参考目录，非权限边界
   engine          VARCHAR(32)    NOT NULL,           -- claude | codex | agent
   context_window_tokens BIGINT NOT NULL DEFAULT 1000000, -- display denominator only
   bin_path        VARCHAR(512)   NOT NULL DEFAULT '',
@@ -82,7 +86,6 @@ CREATE TABLE IF NOT EXISTS managed_agents (
   schedule_cron   VARCHAR(128)   NOT NULL DEFAULT '',
   schedule_label  VARCHAR(128)   NOT NULL DEFAULT '',
   status          VARCHAR(32)    NOT NULL DEFAULT 'idle', -- idle|running|waiting|error
-  is_receptionist TINYINT        NOT NULL DEFAULT 0,
   conversation_id BIGINT         NULL,
   cloned_from_id  BIGINT         NULL,
   last_error      TEXT           NULL,
@@ -99,6 +102,45 @@ CREATE TABLE IF NOT EXISTS managed_agents (
   KEY idx_engine (engine),
   KEY idx_status (status),
   KEY idx_folder (folder_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS avatar_packs (
+  id BIGINT NOT NULL AUTO_INCREMENT,
+  pack_id VARCHAR(64) NOT NULL,
+  name VARCHAR(128) NOT NULL,
+  author VARCHAR(128) NOT NULL DEFAULT '',
+  license VARCHAR(255) NOT NULL DEFAULT '',
+  sync_status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  sync_error TEXT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_avatar_pack_id (pack_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS avatar_pack_versions (
+  id BIGINT NOT NULL AUTO_INCREMENT,
+  pack_id VARCHAR(64) NOT NULL,
+  version INT NOT NULL,
+  source_version VARCHAR(64) NOT NULL DEFAULT '',
+  package_checksum VARCHAR(64) NOT NULL,
+  file_checksums_json LONGTEXT NOT NULL,
+  frame_size INT NOT NULL DEFAULT 48,
+  storage_path VARCHAR(1024) NOT NULL,
+  size_bytes BIGINT NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_avatar_pack_version (pack_id, version),
+  UNIQUE KEY uk_avatar_package_checksum (package_checksum)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS avatar_pack_tombstones (
+  pack_id VARCHAR(64) NOT NULL,
+  sync_status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  sync_error TEXT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (pack_id)
 ) ENGINE=InnoDB;
 
 -- 消息
@@ -153,6 +195,7 @@ CREATE TABLE IF NOT EXISTS command_audits (
   risk            VARCHAR(16)   DEFAULT '',
   meaning         TEXT          NULL,
   note            TEXT          NULL,
+  duration_ms     BIGINT        NOT NULL DEFAULT 0,
   created_at      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_conv_time (conversation_id, created_at),
@@ -214,22 +257,6 @@ CREATE TABLE IF NOT EXISTS test_server_allowed_ips (
 INSERT INTO test_server_allowed_ips (ip, note, enabled) VALUES
   ('127.0.0.1', '本机调试', 1)
 ON DUPLICATE KEY UPDATE enabled = VALUES(enabled);
-
--- 网络域名白名单（同步到本机 Cursor/Claude/Codex 沙箱）
-CREATE TABLE IF NOT EXISTS network_allowlist (
-  id         BIGINT       NOT NULL AUTO_INCREMENT,
-  pattern    VARCHAR(255) NOT NULL,
-  source     VARCHAR(32)  NOT NULL DEFAULT 'admin',
-  agent_id   BIGINT       NULL,
-  created_at DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id),
-  UNIQUE KEY uk_network_pattern (pattern)
-) ENGINE=InnoDB;
-
-INSERT INTO network_allowlist (pattern, source) VALUES
-  ('restapi.amap.com', 'admin'),
-  ('*.amap.com', 'admin')
-ON DUPLICATE KEY UPDATE pattern = VALUES(pattern);
 
 -- v0.2.7: 团队编排 / 占用 / 长期记忆
 CREATE TABLE IF NOT EXISTS workflow_definitions (
@@ -330,19 +357,6 @@ CREATE TABLE IF NOT EXISTS agent_memories (
   KEY idx_agent_source (agent_id, source_type, source_id)
 ) ENGINE=InnoDB;
 
--- v0.3.4 前台访客
-CREATE TABLE IF NOT EXISTS visitors (
-  id                      BIGINT       NOT NULL AUTO_INCREMENT,
-  public_id               VARCHAR(64)  NOT NULL,
-  name                    VARCHAR(64)  NOT NULL,
-  current_conversation_id BIGINT       NULL,
-  created_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  last_seen_at            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id),
-  UNIQUE KEY uk_visitor_public (public_id),
-  KEY idx_visitor_seen (last_seen_at)
-) ENGINE=InnoDB;
-
 -- v0.4.0 技能商店目录 + 按数字人安装
 CREATE TABLE IF NOT EXISTS skill_catalog (
   id VARCHAR(64) PRIMARY KEY,
@@ -369,6 +383,33 @@ CREATE TABLE IF NOT EXISTS skill_catalog (
   INDEX idx_skill_enabled (enabled)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Atolla 多 Agent CLI 完成通知适配器与幂等回执
+CREATE TABLE IF NOT EXISTS cli_hook_adapters (
+  provider VARCHAR(32) NOT NULL,
+  enabled TINYINT NOT NULL DEFAULT 0,
+  detected TINYINT NOT NULL DEFAULT 0,
+  capability_status VARCHAR(32) NOT NULL DEFAULT 'unknown',
+  cli_version VARCHAR(128) NOT NULL DEFAULT '',
+  config_path VARCHAR(1024) NOT NULL DEFAULT '',
+  managed_entry_hash VARCHAR(128) NOT NULL DEFAULT '',
+  last_event_at DATETIME NULL,
+  last_check_at DATETIME NULL,
+  last_error TEXT NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (provider)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS cli_hook_event_receipts (
+  event_id VARCHAR(191) NOT NULL,
+  provider VARCHAR(32) NOT NULL,
+  event_type VARCHAR(32) NOT NULL,
+  status VARCHAR(16) NOT NULL,
+  notify_result VARCHAR(32) NOT NULL DEFAULT 'pending',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (event_id),
+  KEY idx_cli_hook_receipts_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS agent_skill_installs (
   agent_id BIGINT NOT NULL,
   skill_id VARCHAR(64) NOT NULL,
@@ -382,6 +423,18 @@ CREATE TABLE IF NOT EXISTS agent_skill_installs (
   CONSTRAINT fk_asi_agent FOREIGN KEY (agent_id) REFERENCES managed_agents(id) ON DELETE CASCADE,
   CONSTRAINT fk_asi_skill FOREIGN KEY (skill_id) REFERENCES skill_catalog(id) ON DELETE CASCADE,
   INDEX idx_asi_skill (skill_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Agent 级 MCP 策略：只保存启停/移除决策，不复制 CLI 配置或密钥。
+CREATE TABLE IF NOT EXISTS agent_mcp_policies (
+  agent_id BIGINT NOT NULL,
+  engine VARCHAR(32) NOT NULL,
+  mcp_name VARCHAR(191) NOT NULL,
+  state VARCHAR(16) NOT NULL DEFAULT 'enabled',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (agent_id, engine, mcp_name),
+  CONSTRAINT fk_amp_agent FOREIGN KEY (agent_id) REFERENCES managed_agents(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- v0.4.1 数据库技能多数据源（密码 AES 密文）

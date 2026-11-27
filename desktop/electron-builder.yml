@@ -10,6 +10,8 @@ files:
 extraResources:
   - from: stage/bin/atolla-server
     to: bin/atolla-server
+  - from: stage/bin/avatar-hook
+    to: bin/avatar-hook
   - from: stage/web
     to: web
 mac:

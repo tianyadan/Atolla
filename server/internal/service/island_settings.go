@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	islandReleaseRepo  = "tianyadan/Atolla"
-	islandLaunchLabel  = "com.atolla.island"
-	islandUserAgent    = "Atolla-IslandInstaller/1.0"
+	islandReleaseRepo = "tianyadan/Atolla"
+	islandLaunchLabel = "com.atolla.island"
+	islandUserAgent   = "Atolla-IslandInstaller/1.0"
 )
 
 // IslandSettingsStatus 设置页「灵动岛」状态（可缓存）。
@@ -35,10 +35,10 @@ type IslandSettingsStatus struct {
 	Cached          bool   `json:"cached"`
 	CheckedAt       string `json:"checked_at"`
 	RepoHint        string `json:"repo_hint"`
-	ReleaseTag      string `json:"release_tag,omitempty"`       // 远端最新 tag
+	ReleaseTag      string `json:"release_tag,omitempty"` // 远端最新 tag
 	ReleaseURL      string `json:"release_url,omitempty"`
 	AssetName       string `json:"asset_name,omitempty"`
-	InstalledTag    string `json:"installed_tag,omitempty"`     // 本机已安装 tag
+	InstalledTag    string `json:"installed_tag,omitempty"`    // 本机已安装 tag
 	UpdateAvailable bool   `json:"update_available,omitempty"` // 有新版本可更新
 }
 
@@ -508,26 +508,18 @@ func (s *Service) pickIslandReleaseFromList(load func() ([]githubRelease, error)
 	if err != nil {
 		return githubRelease{}, err
 	}
-	var fallback githubRelease
+	// GitHub Releases 接口按发布时间倒序返回；首个包含目标架构资产的版本就是最新可安装版本。
+	// 不再按历史 tag 前缀提权，否则旧 atolla-island-* 会覆盖新的 island-macos-* Release。
 	for _, rel := range releases {
 		asset, ok := pickIslandAsset(rel.Assets, wantPrefix)
 		if !ok {
 			continue
 		}
-		picked := githubRelease{
+		return githubRelease{
 			TagName: rel.TagName,
 			HTMLURL: rel.HTMLURL,
 			Assets:  []githubReleaseAsset{asset},
-		}
-		if strings.HasPrefix(rel.TagName, "atolla-island-") {
-			return picked, nil
-		}
-		if fallback.TagName == "" {
-			fallback = picked
-		}
-	}
-	if fallback.TagName != "" {
-		return fallback, nil
+		}, nil
 	}
 	return githubRelease{}, fmt.Errorf("未找到 %s 预编译包", wantPrefix)
 }

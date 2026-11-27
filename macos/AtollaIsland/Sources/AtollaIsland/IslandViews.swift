@@ -369,6 +369,8 @@ struct IslandRootView: View {
         if model.presentation.active_kind == .running {
           JellyAvatarView(
             color: model.events.first?.jelly_color ?? "blue",
+            avatarPackID: model.events.first?.avatar_pack_id,
+            avatarPackVersion: model.events.first?.avatar_pack_version,
             size: 10,
             state: .working
           )
@@ -510,6 +512,8 @@ struct IslandRootView: View {
                   if event.kind == .running {
                     JellyAvatarView(
                       color: event.jelly_color ?? "blue",
+                      avatarPackID: event.avatar_pack_id,
+                      avatarPackVersion: event.avatar_pack_version,
                       size: 18,
                       state: .from(agentStatus: event.status, reason: nil)
                     )

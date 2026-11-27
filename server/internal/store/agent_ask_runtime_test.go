@@ -27,7 +27,7 @@ func TestLatestAgentAskRuntimeDetail(t *testing.T) {
 		t.Fatalf("insert tool call: %v", err)
 	}
 	if _, err := st.InsertCommandAudit(ctx, &CommandAudit{
-		AgentID: agentID, ToolName: "Bash", CommandText: "npm run build", Decision: "allow",
+		AgentID: agentID, ToolName: "Bash", CommandText: "npm run build", Decision: "allow", DurationMS: 876,
 	}); err != nil {
 		t.Fatalf("insert command audit: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestLatestAgentAskRuntimeDetail(t *testing.T) {
 	if detail == nil || detail.ID != latestID || detail.DurationMs != 2500 || detail.TotalTokens != 150 {
 		t.Fatalf("unexpected runtime detail: %#v", detail)
 	}
-	if len(detail.Tools) != 1 || detail.Tools[0].ToolName != "Bash" || detail.Tools[0].Summary != "npm run build" {
+	if len(detail.Tools) != 1 || detail.Tools[0].ToolName != "Bash" || detail.Tools[0].Summary != "npm run build" || detail.Tools[0].DurationMs != 876 {
 		t.Fatalf("unexpected tools: %#v", detail.Tools)
 	}
 	if len(detail.LLMInvocations) != 1 || detail.LLMInvocations[0].Source != "Codex JSONL" || detail.LLMInvocations[0].InputTokens != 120 {

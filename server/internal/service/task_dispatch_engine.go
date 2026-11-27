@@ -415,7 +415,7 @@ func (s *Service) loadDispatchAgentProfiles(ctx context.Context) ([]DispatchAgen
 		}
 		out = append(out, DispatchAgentProfile{
 			ID: agent.ID, Name: agent.Name, JobRole: agent.JobRole, Status: agent.Status,
-			AcceptsTasks: !agent.IsReceptionist, Capabilities: normalizeDispatchList(capabilities),
+			AcceptsTasks: true, Capabilities: normalizeDispatchList(capabilities),
 			Tags: normalizeDispatchList(tags), ActiveTasks: active, MaxActive: store.TaskQueueMaxActive,
 			Occupied: occupancy[agent.ID].AgentID != 0,
 			Permissions: map[string]bool{

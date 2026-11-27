@@ -35,6 +35,7 @@ type AgentTaskQueueItem struct {
 	Question        string     `json:"question"`
 	AttachmentsJSON string     `json:"attachments_json,omitempty"`
 	Position        int        `json:"position"`
+	ResumeCount     int        `json:"resume_count"`
 	PauseRank       *int       `json:"pause_rank,omitempty"`
 	ErrorText       string     `json:"error_text,omitempty"`
 	SilentNotify    bool       `json:"silent_notify"`
@@ -56,6 +57,7 @@ func (s *Store) EnsureAgentTaskQueueSchema(ctx context.Context) error {
 		  question         TEXT NOT NULL,
 		  attachments_json TEXT NULL,
 		  position         INT NOT NULL DEFAULT 0,
+		  resume_count     INT NOT NULL DEFAULT 0,
 		  pause_rank       INT NULL,
 		  error_text       VARCHAR(512) NULL,
 		  silent_notify    TINYINT NOT NULL DEFAULT 0,
@@ -69,13 +71,23 @@ func (s *Store) EnsureAgentTaskQueueSchema(ctx context.Context) error {
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`); err != nil {
 		return err
 	}
-	return s.execDDL(ctx, `
+	if ok, err := s.hasColumn(ctx, "agent_task_queue", "resume_count"); err != nil {
+		return err
+	} else if !ok {
+		if err := s.execDDL(ctx, `ALTER TABLE agent_task_queue ADD COLUMN resume_count INT NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if err := s.execDDL(ctx, `
 		CREATE TABLE IF NOT EXISTS agent_task_queue_hold (
 		  agent_id   BIGINT NOT NULL,
 		  held       TINYINT NOT NULL DEFAULT 0,
 		  updated_at DATETIME NOT NULL,
 		  PRIMARY KEY (agent_id)
-		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`); err != nil {
+		return err
+	}
+	return s.ensureTaskProgressSchema(ctx)
 }
 
 func scanTaskQueueItem(scanner interface{ Scan(dest ...any) error }) (AgentTaskQueueItem, error) {
@@ -86,7 +98,7 @@ func scanTaskQueueItem(scanner interface{ Scan(dest ...any) error }) (AgentTaskQ
 	var started, finished sql.NullTime
 	err := scanner.Scan(
 		&it.ID, &it.AgentID, &it.ConversationID, &it.Status, &it.Question, &att,
-		&it.Position, &pause, &errText, &silent, &it.CreatedAt, &started, &finished,
+		&it.Position, &it.ResumeCount, &pause, &errText, &silent, &it.CreatedAt, &started, &finished,
 	)
 	if err != nil {
 		return it, err
@@ -114,7 +126,7 @@ func scanTaskQueueItem(scanner interface{ Scan(dest ...any) error }) (AgentTaskQ
 }
 
 const taskQueueSelectCols = `id, agent_id, conversation_id, status, question, attachments_json,
-		position, pause_rank, error_text, silent_notify, created_at, started_at, finished_at`
+		position, resume_count, pause_rank, error_text, silent_notify, created_at, started_at, finished_at`
 
 // ListAgentTaskQueue 活跃项 + 最近完成（供绿灯轨）。
 func (s *Store) ListAgentTaskQueue(ctx context.Context, agentID int64, doneLimit int) ([]AgentTaskQueueItem, error) {
@@ -268,12 +280,12 @@ func (s *Store) NextAgentTaskPosition(ctx context.Context, agentID int64) (int, 
 	return int(max.Int64) + 1, nil
 }
 
-// NextAgentTaskPauseRank 下一个 pause_rank（越大越先恢复）。
+// NextAgentTaskPauseRank 下一个优先级（越大越先执行，包括置顶的待做任务）。
 func (s *Store) NextAgentTaskPauseRank(ctx context.Context, agentID int64) (int, error) {
 	var max sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `
-		SELECT MAX(pause_rank) FROM agent_task_queue WHERE agent_id = ? AND status = ?`,
-		agentID, TaskPaused).Scan(&max)
+		SELECT MAX(pause_rank) FROM agent_task_queue WHERE agent_id = ? AND status IN (?, ?)`,
+		agentID, TaskPaused, TaskQueued).Scan(&max)
 	if err != nil {
 		return 1, err
 	}
@@ -281,6 +293,20 @@ func (s *Store) NextAgentTaskPauseRank(ctx context.Context, agentID int64) (int,
 		return 1, nil
 	}
 	return int(max.Int64) + 1, nil
+}
+
+// PrioritizeAgentTask 将指定待做/待续任务放到下一项，不改变原状态。
+// 允许重复置顶；位置由 pause_rank 控制，普通待做任务仍保持 FIFO。
+func (s *Store) PrioritizeAgentTask(ctx context.Context, agentID, taskID int64, rank int) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE agent_task_queue SET pause_rank = ?
+		WHERE id = ? AND agent_id = ? AND status IN (?, ?)`,
+		rank, taskID, agentID, TaskQueued, TaskPaused)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // PauseAgentTaskRunning 将 running 标为 paused（幂等条件更新）。
@@ -340,7 +366,7 @@ func (s *Store) ResetAgentTaskExecution(ctx context.Context, taskID int64) error
 	return err
 }
 
-// ClaimPausedAgentTask 取 pause_rank 最大的 paused → running。
+// ClaimPausedAgentTask 优先领取被暂停或被置顶的任务；只有真正执行过的 paused 才需续做提示。
 func (s *Store) ClaimPausedAgentTask(ctx context.Context, agentID int64) (*AgentTaskQueueItem, error) {
 	it, err := s.peekPausedAgentTask(ctx, agentID)
 	if err != nil || it == nil {
@@ -348,9 +374,10 @@ func (s *Store) ClaimPausedAgentTask(ctx context.Context, agentID int64) (*Agent
 	}
 	now := time.Now().UTC()
 	res, err := s.db.ExecContext(ctx, `
-		UPDATE agent_task_queue SET status = ?, started_at = ?, pause_rank = NULL, silent_notify = 1
+		UPDATE agent_task_queue SET status = ?, started_at = ?, pause_rank = NULL, silent_notify = 1,
+		resume_count = resume_count + CASE WHEN status = 'paused' THEN 1 ELSE 0 END
 		WHERE id = ? AND status = ?`,
-		TaskRunning, now, it.ID, TaskPaused)
+		TaskRunning, now, it.ID, it.Status)
 	if err != nil {
 		return nil, err
 	}
@@ -358,20 +385,26 @@ func (s *Store) ClaimPausedAgentTask(ctx context.Context, agentID int64) (*Agent
 	if n == 0 {
 		return nil, nil
 	}
+	resuming := it.Status == TaskPaused
 	it.Status = TaskRunning
 	it.StartedAt = &now
 	it.PauseRank = nil
 	it.SilentNotify = true
-	it.ResumeHint = true
+	it.ResumeHint = resuming
+	if resuming {
+		it.ResumeCount++
+	}
 	return it, nil
 }
 
 func (s *Store) peekPausedAgentTask(ctx context.Context, agentID int64) (*AgentTaskQueueItem, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT `+taskQueueSelectCols+` FROM agent_task_queue
-		WHERE agent_id = ? AND status = ?
+		WHERE agent_id = ? AND (status = ? OR (status = ? AND pause_rank IS NOT NULL))
+		AND NOT EXISTS (SELECT 1 FROM task_progress_snapshots p WHERE p.task_id=agent_task_queue.id
+		AND p.generation=(SELECT MAX(p2.generation) FROM task_progress_snapshots p2 WHERE p2.task_id=p.task_id) AND p.status NOT IN ('ready','manual_ready'))
 		ORDER BY pause_rank DESC, id DESC LIMIT 1`,
-		agentID, TaskPaused)
+		agentID, TaskPaused, TaskQueued)
 	it, err := scanTaskQueueItem(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -386,7 +419,7 @@ func (s *Store) peekPausedAgentTask(ctx context.Context, agentID int64) (*AgentT
 func (s *Store) ClaimQueuedAgentTask(ctx context.Context, agentID int64) (*AgentTaskQueueItem, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT `+taskQueueSelectCols+` FROM agent_task_queue
-		WHERE agent_id = ? AND status = ?
+		WHERE agent_id = ? AND status = ? AND pause_rank IS NULL
 		ORDER BY position ASC, id ASC LIMIT 1`,
 		agentID, TaskQueued)
 	it, err := scanTaskQueueItem(row)

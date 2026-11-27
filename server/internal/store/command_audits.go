@@ -18,10 +18,11 @@ type CommandAudit struct {
 	Risk           string    `json:"risk"`
 	Meaning        string    `json:"meaning"`
 	Note           string    `json:"note"`
-	Engine         string  `json:"engine"`
-	ActionType     string  `json:"action_type"`
-	Environment    string  `json:"environment"`
-	RiskScore      float64 `json:"risk_score"`
+	Engine         string    `json:"engine"`
+	ActionType     string    `json:"action_type"`
+	Environment    string    `json:"environment"`
+	RiskScore      float64   `json:"risk_score"`
+	DurationMS     int64     `json:"duration_ms"`
 	CreatedAt      time.Time `json:"created_at"`
 }
 
@@ -29,10 +30,10 @@ type CommandAudit struct {
 func (s *Store) InsertCommandAudit(ctx context.Context, a *CommandAudit) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO command_audits
-		 (conversation_id, agent_id, tool_name, command_text, decision, decided_by, risk, meaning, note, engine, action_type, environment, risk_score)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 (conversation_id, agent_id, tool_name, command_text, decision, decided_by, risk, meaning, note, engine, action_type, environment, risk_score, duration_ms)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ConversationID, a.AgentID, a.ToolName, a.CommandText, a.Decision, a.DecidedBy, a.Risk, a.Meaning, a.Note,
-		a.Engine, a.ActionType, a.Environment, a.RiskScore)
+		a.Engine, a.ActionType, a.Environment, a.RiskScore, a.DurationMS)
 	if err != nil {
 		return 0, err
 	}
@@ -45,7 +46,7 @@ func (s *Store) ListCommandAudits(ctx context.Context, conversationID, agentID i
 		limit = 50
 	}
 	q := `SELECT id, conversation_id, agent_id, tool_name, command_text, decision, decided_by,
-	             IFNULL(risk,''), IFNULL(meaning,''), IFNULL(note,''), created_at
+		     IFNULL(risk,''), IFNULL(meaning,''), IFNULL(note,''), IFNULL(duration_ms,0), created_at
 	      FROM command_audits WHERE 1=1`
 	args := []interface{}{}
 	if conversationID > 0 {
@@ -66,7 +67,7 @@ func (s *Store) ListCommandAudits(ctx context.Context, conversationID, agentID i
 	for rows.Next() {
 		var a CommandAudit
 		if err := rows.Scan(&a.ID, &a.ConversationID, &a.AgentID, &a.ToolName, &a.CommandText,
-			&a.Decision, &a.DecidedBy, &a.Risk, &a.Meaning, &a.Note, &a.CreatedAt); err != nil {
+			&a.Decision, &a.DecidedBy, &a.Risk, &a.Meaning, &a.Note, &a.DurationMS, &a.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, a)

@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -14,8 +17,11 @@ type ManagedAgent struct {
 	Name                 string                `json:"name"`
 	AvatarURL            string                `json:"avatar_url"`
 	JellyColor           string                `json:"jelly_color"` // 像素小水母颜色
-	FolderID             int64                 `json:"folder_id"`   // 0=根目录
-	JobRole              string                `json:"job_role"`    // 调度岗位（单选；空表示未配置）
+	AvatarPackID         string                `json:"avatar_pack_id"`
+	AvatarPackVersion    int                   `json:"avatar_pack_version"`
+	FolderID             int64                 `json:"folder_id"`          // 0=根目录
+	JobRole              string                `json:"job_role"`           // 调度岗位（单选；空表示未配置）
+	PreferredWorkDir     string                `json:"preferred_work_dir"` // 用户指定的派发参考目录，不是权限边界
 	Engine               string                `json:"engine"`
 	ContextWindowTokens  int64                 `json:"context_window_tokens"` // claude | codex | agent
 	Model                string                `json:"model"`                 // 引擎模型 id；空=CLI 默认
@@ -33,7 +39,6 @@ type ManagedAgent struct {
 	ScheduleCron         string                `json:"schedule_cron"`
 	ScheduleLabel        string                `json:"schedule_label"`
 	Status               string                `json:"status"`
-	IsReceptionist       bool                  `json:"is_receptionist"`
 	ConversationID       int64                 `json:"conversation_id"`
 	ClonedFromID         int64                 `json:"cloned_from_id"`
 	FolderName           string                `json:"folder_name,omitempty"` // 列表展示用，非列
@@ -55,6 +60,7 @@ type ManagedAgent struct {
 type ManagedAgentInput struct {
 	Name                string
 	JobRole             *string
+	PreferredWorkDir    *string
 	Engine              string
 	ContextWindowTokens *int64
 	Model               *string // 更新：nil=不改；非 nil 可清空为 ""
@@ -69,6 +75,22 @@ type ManagedAgentInput struct {
 	ScheduleCron        *string
 	ScheduleLabel       *string
 	JellyColor          *string // 创建：nil=按 id 自动分配；更新：nil=不改
+	AvatarPackID        *string // nil=不改；空字符串=切回系统头像
+	AvatarPackVersion   *int
+}
+
+// normalizePreferredWorkDir 只校验匹配元数据；此字段绝不能参与文件系统授权。
+var ErrInvalidPreferredWorkDir = errors.New("常用工作目录必须是绝对路径且不超过 1024 字符")
+
+func normalizePreferredWorkDir(raw string) (string, error) {
+	path := strings.TrimSpace(raw)
+	if path == "" {
+		return "", nil
+	}
+	if len(path) > 1024 || !filepath.IsAbs(path) || strings.ContainsAny(path, "\x00\r\n") {
+		return "", ErrInvalidPreferredWorkDir
+	}
+	return filepath.Clean(path), nil
 }
 
 // ValidContextWindow 只接受后台提供的三档窗口（Token 数）。
@@ -181,11 +203,11 @@ func scanManagedAgent(scanner interface {
 }) (ManagedAgent, error) {
 	var a ManagedAgent
 	var runAt, unreadAt sql.NullTime
-	var auto, aaa, tp, aw, an, ar, ab, se, recv, unread int
+	var auto, aaa, tp, aw, an, ar, ab, se, unread int
 	err := scanner.Scan(
-		&a.ID, &a.Name, &a.AvatarURL, &a.JellyColor, &a.FolderID, &a.JobRole, &a.Engine, &a.ContextWindowTokens, &a.Model, &a.BinPath, &a.RulesPrompt, &auto, &aaa, &tp,
+		&a.ID, &a.Name, &a.AvatarURL, &a.JellyColor, &a.AvatarPackID, &a.AvatarPackVersion, &a.FolderID, &a.JobRole, &a.PreferredWorkDir, &a.Engine, &a.ContextWindowTokens, &a.Model, &a.BinPath, &a.RulesPrompt, &auto, &aaa, &tp,
 		&aw, &an, &ar, &ab, &a.WorkspacePath, &se, &a.ScheduleCron, &a.ScheduleLabel,
-		&a.Status, &recv, &a.ConversationID, &a.ClonedFromID, &a.LastError, &a.LastRunMs, &unread,
+		&a.Status, &a.ConversationID, &a.ClonedFromID, &a.LastError, &a.LastRunMs, &unread,
 		&a.TaskUnreadKind, &unreadAt, &a.TaskUnreadDurationMs, &a.TaskUnreadSummary,
 		&runAt, &a.CreatedAt, &a.UpdatedAt,
 	)
@@ -200,7 +222,6 @@ func scanManagedAgent(scanner interface {
 	a.AllowRm = ar != 0
 	a.AllowBrowser = ab != 0
 	a.ScheduleEnabled = se != 0
-	a.IsReceptionist = recv != 0
 	a.TaskUnread = unread != 0
 	if unreadAt.Valid {
 		t := unreadAt.Time
@@ -219,11 +240,11 @@ func scanManagedAgent(scanner interface {
 	return a, nil
 }
 
-const managedSelectCols = `id, name, IFNULL(avatar_url,''), IFNULL(jelly_color,''), IFNULL(folder_id,0), IFNULL(job_role,''), engine, context_window_tokens, IFNULL(model,''), bin_path, IFNULL(rules_prompt,''), IFNULL(auto_review,0),
+const managedSelectCols = `id, name, IFNULL(avatar_url,''), IFNULL(jelly_color,''), IFNULL(avatar_pack_id,''), IFNULL(avatar_pack_version,0), IFNULL(folder_id,0), IFNULL(job_role,''), IFNULL(preferred_work_dir,''), engine, context_window_tokens, IFNULL(model,''), bin_path, IFNULL(rules_prompt,''), IFNULL(auto_review,0),
 		IFNULL(auto_approve_all,0), IFNULL(task_plan_enabled,1),
 		IFNULL(allow_write,1), IFNULL(allow_network,1), IFNULL(allow_rm,0), IFNULL(allow_browser,0), IFNULL(workspace_path,''),
 		IFNULL(schedule_enabled,0), IFNULL(schedule_cron,''), IFNULL(schedule_label,''),
-		status, IFNULL(is_receptionist,0), IFNULL(conversation_id,0), IFNULL(cloned_from_id,0), IFNULL(last_error,''), IFNULL(last_run_ms,0),
+		status, IFNULL(conversation_id,0), IFNULL(cloned_from_id,0), IFNULL(last_error,''), IFNULL(last_run_ms,0),
 		IFNULL(task_unread,0), IFNULL(task_unread_kind,''), task_unread_at,
 		IFNULL(task_unread_duration_ms,0), IFNULL(task_unread_summary,''),
 		run_started_at, created_at, updated_at`
@@ -326,6 +347,14 @@ func (s *Store) CreateManagedAgent(ctx context.Context, in ManagedAgentInput) (i
 	if in.JobRole != nil {
 		jobRole = strings.TrimSpace(*in.JobRole)
 	}
+	preferred := ""
+	if in.PreferredWorkDir != nil {
+		var err error
+		preferred, err = normalizePreferredWorkDir(*in.PreferredWorkDir)
+		if err != nil {
+			return 0, err
+		}
+	}
 	// 创建时先写入占位色，拿到 id 后再按规则解析/回填，保证自动分配稳定。
 	explicit := ""
 	if in.JellyColor != nil {
@@ -334,12 +363,32 @@ func (s *Store) CreateManagedAgent(ctx context.Context, in ManagedAgentInput) (i
 			return 0, ErrInvalidJellyColor
 		}
 	}
+	avatarPackID, avatarPackVersion := "", 0
+	if in.AvatarPackID != nil || in.AvatarPackVersion != nil {
+		if in.AvatarPackID == nil || in.AvatarPackVersion == nil {
+			return 0, fmt.Errorf("avatar pack id and version must be set together")
+		}
+		avatarPackID = strings.TrimSpace(*in.AvatarPackID)
+		avatarPackVersion = *in.AvatarPackVersion
+		if (avatarPackID == "") != (avatarPackVersion == 0) || avatarPackVersion < 0 {
+			return 0, fmt.Errorf("avatar pack id and version must be set together")
+		}
+		if avatarPackID != "" {
+			v, err := s.GetAvatarPackVersion(ctx, avatarPackID, avatarPackVersion)
+			if err != nil {
+				return 0, err
+			}
+			if v == nil {
+				return 0, ErrAvatarPackNotFound
+			}
+		}
+	}
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO managed_agents
-			 (name, jelly_color, job_role, engine, context_window_tokens, model, bin_path, rules_prompt, status, allow_write, allow_network, allow_rm, allow_browser,
+			 (name, jelly_color, avatar_pack_id, avatar_pack_version, job_role, preferred_work_dir, engine, context_window_tokens, model, bin_path, rules_prompt, status, allow_write, allow_network, allow_rm, allow_browser,
 			  workspace_path, schedule_enabled, schedule_cron, schedule_label)
-			 VALUES (?,?,?,?,?,?,?,?, 'idle',?,?,?,?,?,?,?,?)`,
-		in.Name, JellyColors[0], jobRole, engine, window, model, binPath, in.RulesPrompt,
+			 VALUES (?,?,?,?,?,?,?,?,?,?,?, 'idle',?,?,?,?,?,?,?,?)`,
+		in.Name, JellyColors[0], avatarPackID, avatarPackVersion, jobRole, preferred, engine, window, model, binPath, in.RulesPrompt,
 		bool01(aw), bool01(an), bool01(ar), bool01(ab), ws, bool01(se), cron, label)
 	if err != nil {
 		return 0, err
@@ -384,11 +433,11 @@ func (s *Store) InsertClonedManagedAgent(ctx context.Context, a ManagedAgent) (i
 	}
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO managed_agents
-			 (name, avatar_url, jelly_color, folder_id, job_role, engine, context_window_tokens, model, bin_path, rules_prompt, auto_review, task_plan_enabled,
+			 (name, avatar_url, jelly_color, avatar_pack_id, avatar_pack_version, folder_id, job_role, preferred_work_dir, engine, context_window_tokens, model, bin_path, rules_prompt, auto_review, task_plan_enabled,
 			  allow_write, allow_network, allow_rm, allow_browser, workspace_path,
 			  schedule_enabled, schedule_cron, schedule_label, status, conversation_id, cloned_from_id)
-			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		a.Name, nullIfEmpty(a.AvatarURL), JellyColors[0], folder, strings.TrimSpace(a.JobRole), engine, a.ContextWindowTokens, strings.TrimSpace(a.Model), binPath, a.RulesPrompt,
+			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.Name, nullIfEmpty(a.AvatarURL), JellyColors[0], a.AvatarPackID, a.AvatarPackVersion, folder, strings.TrimSpace(a.JobRole), a.PreferredWorkDir, engine, a.ContextWindowTokens, strings.TrimSpace(a.Model), binPath, a.RulesPrompt,
 		bool01(a.AutoReview), bool01(a.TaskPlanEnabled),
 		bool01(a.AllowWrite), bool01(a.AllowNetwork), bool01(a.AllowRm), bool01(a.AllowBrowser),
 		a.WorkspacePath, 0, "", "", st, nil, cloned)
@@ -430,6 +479,7 @@ func (s *Store) UpdateManagedAgent(ctx context.Context, id int64, in ManagedAgen
 	aw, an, ar, ab := a.AllowWrite, a.AllowNetwork, a.AllowRm, a.AllowBrowser
 	ws, se, cron, label := a.WorkspacePath, a.ScheduleEnabled, a.ScheduleCron, a.ScheduleLabel
 	jobRole := a.JobRole
+	preferred := a.PreferredWorkDir
 	window := a.ContextWindowTokens
 	model := a.Model
 	if in.ContextWindowTokens != nil {
@@ -440,6 +490,12 @@ func (s *Store) UpdateManagedAgent(ctx context.Context, id int64, in ManagedAgen
 	}
 	if in.JobRole != nil {
 		jobRole = strings.TrimSpace(*in.JobRole)
+	}
+	if in.PreferredWorkDir != nil {
+		preferred, err = normalizePreferredWorkDir(*in.PreferredWorkDir)
+		if err != nil {
+			return err
+		}
 	}
 
 	if strings.TrimSpace(in.Name) != "" {
@@ -485,12 +541,32 @@ func (s *Store) UpdateManagedAgent(ctx context.Context, id int64, in ManagedAgen
 			return ErrInvalidJellyColor
 		}
 	}
+	avatarPackID, avatarPackVersion := a.AvatarPackID, a.AvatarPackVersion
+	if in.AvatarPackID != nil || in.AvatarPackVersion != nil {
+		if in.AvatarPackID == nil || in.AvatarPackVersion == nil {
+			return fmt.Errorf("avatar pack id and version must be set together")
+		}
+		avatarPackID = strings.TrimSpace(*in.AvatarPackID)
+		avatarPackVersion = *in.AvatarPackVersion
+		if (avatarPackID == "") != (avatarPackVersion == 0) || avatarPackVersion < 0 {
+			return fmt.Errorf("avatar pack id and version must be set together")
+		}
+		if avatarPackID != "" {
+			v, err := s.GetAvatarPackVersion(ctx, avatarPackID, avatarPackVersion)
+			if err != nil {
+				return err
+			}
+			if v == nil {
+				return ErrAvatarPackNotFound
+			}
+		}
+	}
 
 	_, err = s.db.ExecContext(ctx,
-		`UPDATE managed_agents SET name=?, jelly_color=?, job_role=?, context_window_tokens=?, model=?, bin_path=?, rules_prompt=?,
+		`UPDATE managed_agents SET name=?, jelly_color=?, avatar_pack_id=?, avatar_pack_version=?, job_role=?, preferred_work_dir=?, context_window_tokens=?, model=?, bin_path=?, rules_prompt=?,
 			 allow_write=?, allow_network=?, allow_rm=?, allow_browser=?, workspace_path=?,
 			 schedule_enabled=?, schedule_cron=?, schedule_label=? WHERE id=?`,
-		n, jelly, jobRole, window, model, b, r, bool01(aw), bool01(an), bool01(ar), bool01(ab), ws, bool01(se), cron, label, id)
+		n, jelly, avatarPackID, avatarPackVersion, jobRole, preferred, window, model, b, r, bool01(aw), bool01(an), bool01(ar), bool01(ab), ws, bool01(se), cron, label, id)
 	return err
 }
 
@@ -567,11 +643,18 @@ func (s *Store) DeleteManagedAgent(ctx context.Context, id int64) error {
 	if a == nil {
 		return sql.ErrNoRows
 	}
+	if err := s.ClearSiriDefaultAgentIf(ctx, id); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	// 解聘与 Leader 身份清理放在同一事务，避免侧栏保留已删除数字人。
+	if _, err := tx.ExecContext(ctx, `UPDATE app_settings SET v='0' WHERE k=? AND v=?`, leaderAgentKey, fmt.Sprint(id)); err != nil {
+		return err
+	}
 	// 先清群聊成员，避免测试/解聘后残留挂在 group_chat_members
 	if _, err := tx.ExecContext(ctx, `DELETE FROM group_chat_members WHERE agent_id=?`, id); err != nil {
 		return err

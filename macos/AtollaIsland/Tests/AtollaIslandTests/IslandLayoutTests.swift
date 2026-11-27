@@ -512,6 +512,8 @@ final class IslandLayoutTests: XCTestCase {
       agent_name: "全栈-小 A",
       status: "completed",
       jelly_color: "green",
+      avatar_pack_id: nil,
+      avatar_pack_version: nil,
       group_name: "Atolla 研发组",
       occurred_at: "2026-11-27T10:48:00Z",
       duration_ms: 33_000,

@@ -13,6 +13,7 @@ import { IconMonitor } from '../components/InstanceIcons'
 import { MobileChatHeader } from '../components/MobileChatHeader'
 import { PageShell } from '../components/PageShell'
 import { JellyAvatar } from '../jelly/JellyAvatar'
+import { resolveMirrorAvatarPackRef } from '../jelly/avatarPack'
 import { jellyStateFromAgent, resolveMirrorJellyColor } from '../jelly/jellyColor'
 import { agentStatusLabel } from '../utils/agentStatus'
 import {
@@ -190,6 +191,8 @@ export function HomeRestorePage() {
                 {agents.map((row) => (
                   <button type="button" key={row.agent_id} onClick={() => chooseAgent(row)}>
                     <JellyAvatar
+                      instanceId={instanceId}
+                      pack={resolveMirrorAvatarPackRef(row)}
                       size={42}
                       color={resolveMirrorJellyColor(row)}
                       state={jellyStateFromAgent(row)}

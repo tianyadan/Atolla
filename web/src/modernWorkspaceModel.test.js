@@ -9,8 +9,21 @@ import {
   highestAgentState,
   movePickerSelection,
   sortConversationSummaries,
+  pickLeaderConversation,
   uniqueLatestAgentConversations,
 } from './modernWorkspaceModel.js'
+
+test('Leader 入口优先打开自己的活动会话，没有活动会话时打开最近一条', () => {
+  const items = [
+    { id: 1, agent_id: 9, active: true, updated_at: '2026-11-27T10:00:00+08:00' },
+    { id: 2, agent_id: 3, active: false, updated_at: '2026-11-26T10:00:00+08:00' },
+    { id: 3, agent_id: 3, active: true, updated_at: '2026-11-20T10:00:00+08:00' },
+    { id: 4, agent_id: 3, active: false, updated_at: '2026-11-27T09:00:00+08:00' },
+  ]
+  assert.equal(pickLeaderConversation(items, 3).id, 3)
+  assert.equal(pickLeaderConversation(items.filter((item) => !item.active), 3).id, 4)
+  assert.equal(pickLeaderConversation(items, 0), null)
+})
 
 test('viewing an active busy conversation does not request a conversation switch', () => {
   assert.equal(conversationNeedsActivation({ active: true, agent_status: 'running' }), false)

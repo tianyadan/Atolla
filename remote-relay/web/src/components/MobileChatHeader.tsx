@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Capacitor } from '@capacitor/core'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   fetchAgents,
@@ -10,6 +11,7 @@ import {
   type PublicMirrorAgent,
 } from '../api'
 import { JellyAvatar } from '../jelly/JellyAvatar'
+import { resolveMirrorAvatarPackRef } from '../jelly/avatarPack'
 import { jellyStateFromAgent, resolveMirrorJellyColor } from '../jelly/jellyColor'
 import {
   agentBusy,
@@ -37,6 +39,8 @@ import { formatPct, isInstanceOnline } from '../utils/instance'
 import { hasLanInstanceAccess } from '../utils/connectionSession'
 import { loadCollapsedFolders, saveCollapsedFolders } from '../utils/folderCollapse'
 import { rememberSettingsBack } from '../utils/settingsNav'
+import { drawerSwipeProgress, isDrawerOpenSwipe } from '../utils/drawerSwipe'
+import { tapHaptic } from '../haptics'
 import { EngineTag } from './EngineTag'
 import { EngineUsageChip } from './EngineUsageChip'
 import {
@@ -51,11 +55,13 @@ import { Popover } from './Popover'
 import { SettingsIcon } from './SettingsIcon'
 
 type MenuKind = 'agents' | 'instances' | null
+type DrawerGesturePhase = 'idle' | 'dragging' | 'settling-open' | 'settling-close'
 
 type Props = {
   instanceId: string
   agent: PublicMirrorAgent | null
   busy?: boolean
+  swipeDrawer?: boolean
   onOpenAgentSettings?: () => void
 }
 
@@ -88,11 +94,21 @@ function agentTaskPlanProgress(payload: Record<string, unknown> | undefined): nu
 export function MobileChatHeader({
   instanceId,
   agent,
+  swipeDrawer = false,
   onOpenAgentSettings,
 }: Props) {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [drawerClosing, setDrawerClosing] = useState(false)
+  const [gesturePhase, setGesturePhase] = useState<DrawerGesturePhase>('idle')
+  const [gestureStyle, setGestureStyle] = useState<CSSProperties>()
+  const [swipeOpened, setSwipeOpened] = useState(false)
+  const gestureWidth = useRef(1)
+  const drawerMaskRef = useRef<HTMLDivElement>(null)
+  const gestureTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const gestureFrame = useRef<number | null>(null)
+  const drawerCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [drawerInstance, setDrawerInstance] = useState<PublicInstance | null>(null)
   const [drawerAccountHint, setDrawerAccountHint] = useState('账号信息')
   const [instancesLoading, setInstancesLoading] = useState(false)
@@ -126,15 +142,148 @@ export function MobileChatHeader({
   )
 
   /** Open / close the left nav drawer */
-  function openDrawer() {
+  const openDrawer = useCallback(() => {
+    if (drawerCloseTimer.current !== null) {
+      clearTimeout(drawerCloseTimer.current)
+      drawerCloseTimer.current = null
+    }
     setMenu(null)
     setInstancePopoverOpen(false)
+    setDrawerClosing(false)
     setDrawerOpen(true)
-  }
-  function closeDrawer() {
+  }, [])
+  const closeDrawer = useCallback(() => {
     setInstancePopoverOpen(false)
-    setDrawerOpen(false)
-  }
+    if (!drawerOpen || drawerCloseTimer.current !== null) return
+    setDrawerClosing(true)
+    // 保留抽屉 DOM 直到退出动画结束，避免点击遮罩时瞬间消失。
+    drawerCloseTimer.current = setTimeout(() => {
+      setDrawerOpen(false)
+      setDrawerClosing(false)
+      setSwipeOpened(false)
+      drawerCloseTimer.current = null
+    }, 240)
+  }, [drawerOpen])
+
+  useEffect(() => () => {
+    if (drawerCloseTimer.current !== null) clearTimeout(drawerCloseTimer.current)
+    if (gestureTimer.current !== null) clearTimeout(gestureTimer.current)
+    if (gestureFrame.current !== null) cancelAnimationFrame(gestureFrame.current)
+  }, [])
+
+  useEffect(() => {
+    if (!swipeDrawer || !Capacitor.isNativePlatform() || drawerOpen) return undefined
+    let start: { x: number; y: number } | null = null
+    let latest: { x: number; y: number } | null = null
+    let active = false
+    let hapticSent = false
+    const updateProgress = (distance: number) => {
+      const mask = drawerMaskRef.current
+      if (!mask) return
+      const width = gestureWidth.current
+      mask.style.setProperty('--drawer-offset', `${Math.min(distance, width) - width}px`)
+      mask.style.setProperty('--drawer-opacity', String(Math.min(1, distance / width)))
+      mask.style.setProperty('--drawer-distance', `${Math.min(distance, width)}px`)
+      mask.style.setProperty('--gesture-cue-opacity', String(Math.max(0, 1 - distance / 56)))
+    }
+    const settle = (open: boolean) => {
+      if (!active) return
+      active = false
+      setGesturePhase(open ? 'settling-open' : 'settling-close')
+      if (open) {
+        setSwipeOpened(true)
+        openDrawer()
+      }
+      // 等拖拽位置完成渲染后再改变终点，才能从当前手指位置平滑吸附或回弹。
+      gestureFrame.current = requestAnimationFrame(() => {
+        updateProgress(open ? gestureWidth.current : 0)
+        gestureFrame.current = null
+      })
+      gestureTimer.current = setTimeout(() => {
+        setGesturePhase('idle')
+        gestureTimer.current = null
+      }, 260)
+    }
+    const onStart = (event: TouchEvent) => {
+      const target = event.target
+      if (gestureTimer.current !== null || event.touches.length !== 1 || event.touches[0].clientX > 36 || (target instanceof Element && target.closest('button, a, input, textarea, [contenteditable="true"], [role="dialog"]'))) {
+        start = null
+        return
+      }
+      start = { x: event.touches[0].clientX, y: event.touches[0].clientY }
+      latest = start
+      gestureWidth.current = Math.min(window.innerWidth * 0.86, 20.5 * parseFloat(getComputedStyle(document.documentElement).fontSize))
+      hapticSent = false
+    }
+    const onMove = (event: TouchEvent) => {
+      if (!start || event.touches.length !== 1) return
+      const touch = event.touches[0]
+      const dx = touch.clientX - start.x
+      const dy = Math.abs(touch.clientY - start.y)
+      if (!active && dy > 12 && dy > dx) {
+        start = null
+        return
+      }
+      const current = { x: touch.clientX, y: touch.clientY }
+      const progress = drawerSwipeProgress(start, current, gestureWidth.current, active)
+      if (progress === null) {
+        if (active) {
+          latest = current
+          event.preventDefault()
+          updateProgress(0)
+        }
+        return
+      }
+      if (!active) {
+        active = true
+        const distance = Math.max(0, dx)
+        setGestureStyle({
+          '--drawer-offset': `${Math.min(distance, gestureWidth.current) - gestureWidth.current}px`,
+          '--drawer-opacity': progress,
+          '--drawer-distance': `${distance}px`,
+          '--gesture-cue-opacity': Math.max(0, 1 - distance / 56),
+          '--gesture-y': `${start.y}px`,
+        } as CSSProperties)
+        setGesturePhase('dragging')
+      }
+      latest = current
+      // 横向手势已锁定后阻止 WebView 接管滚动，否则慢速拖动可能收到 touchcancel。
+      event.preventDefault()
+      updateProgress(Math.max(0, dx))
+      if (!hapticSent && isDrawerOpenSwipe(start, current, true)) {
+        hapticSent = true
+        tapHaptic()
+      }
+    }
+    const onEnd = (event: TouchEvent) => {
+      const origin = start
+      start = null
+      if (!origin) return
+      const touch = event.changedTouches[0]
+      const end = touch ? { x: touch.clientX, y: touch.clientY } : latest
+      if (!end) return
+      const open = isDrawerOpenSwipe(origin, end, active)
+      if (open && !hapticSent) tapHaptic()
+      if (active) settle(open)
+      else if (open) openDrawer()
+    }
+    const onCancel = () => {
+      // 系统取消触摸时保留已经达到阈值的拖动，不能无条件把抽屉收回。
+      const open = !!(start && latest && active && isDrawerOpenSwipe(start, latest, true))
+      start = null
+      settle(open)
+    }
+    document.addEventListener('touchstart', onStart, { passive: true })
+    document.addEventListener('touchmove', onMove, { passive: false })
+    document.addEventListener('touchend', onEnd, { passive: true })
+    document.addEventListener('touchcancel', onCancel, { passive: true })
+    return () => {
+      document.removeEventListener('touchstart', onStart)
+      document.removeEventListener('touchmove', onMove)
+      document.removeEventListener('touchend', onEnd)
+      document.removeEventListener('touchcancel', onCancel)
+    }
+  }, [drawerOpen, openDrawer, swipeDrawer])
 
   /** Jump to existing agents management page for this instance */
   function openAgentManage() {
@@ -266,7 +415,7 @@ export function MobileChatHeader({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [closeMenu, drawerOpen, menu])
+  }, [closeDrawer, closeMenu, drawerOpen, menu])
 
   function openAgent(row: PublicMirrorAgent) {
     rememberChatSelection(instanceId, row.agent_id, row.payload?.conversation_id as string | number)
@@ -377,12 +526,18 @@ export function MobileChatHeader({
         </div>
       </header>
 
-      {drawerOpen ? (
-        <div className="mobile-nav-drawer-mask" onClick={closeDrawer} aria-hidden={false}>
+      {drawerOpen || gesturePhase !== 'idle' ? (
+        <div
+          ref={drawerMaskRef}
+          className={`mobile-nav-drawer-mask${drawerClosing ? ' is-closing' : ''}${swipeOpened ? ' is-swipe-open' : ''}${gesturePhase !== 'idle' ? ` is-interactive${gesturePhase === 'dragging' ? ' is-dragging' : ' is-settling'}` : ''}`}
+          style={gesturePhase !== 'idle' ? gestureStyle : undefined}
+          onClick={closeDrawer}
+          aria-hidden={!drawerOpen}
+        >
           <aside
             className="mobile-nav-drawer"
             role="dialog"
-            aria-modal="true"
+            aria-modal={drawerOpen}
             aria-label="导航抽屉"
             onClick={(event) => event.stopPropagation()}
           >
@@ -547,6 +702,8 @@ export function MobileChatHeader({
                                       >
                                         <span className="mobile-nav-drawer-agent-avatar">
                                           <JellyAvatar
+                                            instanceId={instanceId}
+                                            pack={resolveMirrorAvatarPackRef(row)}
                                             size={36}
                                             color={resolveMirrorJellyColor(row)}
                                             state={jellyStateFromAgent(row)}
@@ -616,6 +773,7 @@ export function MobileChatHeader({
               </footer>
             </div>
           </aside>
+          {gesturePhase !== 'idle' ? <span className="mobile-nav-drawer-edge-cue" aria-hidden="true" /> : null}
         </div>
       ) : null}
 
@@ -698,6 +856,8 @@ export function MobileChatHeader({
                                   {/* 状态只保留头像右下角呼吸灯，不再跟文字 */}
                                   <span className="mobile-chat-avatar-wrap">
                                     <JellyAvatar
+                                      instanceId={instanceId}
+                                      pack={resolveMirrorAvatarPackRef(row)}
                                       size={42}
                                       color={resolveMirrorJellyColor(row)}
                                       state={jellyStateFromAgent(row)}

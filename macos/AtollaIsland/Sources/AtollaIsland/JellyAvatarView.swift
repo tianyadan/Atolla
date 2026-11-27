@@ -22,12 +22,14 @@ enum JellyAnimState {
 
 struct JellyAvatarView: View {
   let color: String
+  var avatarPackID: String? = nil
+  var avatarPackVersion: Int? = nil
   var size: CGFloat = 22
   var state: JellyAnimState = .working
 
   private let frames = 8
-  /// v2 精灵表：8 列 × 7 行（idle/typing/sleep/eat/alert/error/celebrate）
-  private let actionRows = 7
+  /// atolla.avatar-pack.v1：8 列 × 9 行
+  private let actionRows = 9
   private let cellLogical: CGFloat = 16
 
   @State private var flashOn = true
@@ -68,7 +70,7 @@ struct JellyAvatarView: View {
   }
 
   var body: some View {
-    let sheet = JellySpriteStore.shared.image(color: safeColor, scale: spriteScale)
+    let sheet = JellySpriteStore.shared.image(packID: avatarPackID, version: avatarPackVersion, scale: spriteScale, fallbackColor: safeColor)
     TimelineView(.animation(minimumInterval: frameMs, paused: false)) { timeline in
       let idx = Int(timeline.date.timeIntervalSinceReferenceDate / frameMs) % frames
       spriteFrame(sheet: sheet, frame: idx)
@@ -164,6 +166,25 @@ final class JellySpriteStoreBox {
     guard let img = NSImage(contentsOf: url) else { return nil }
     cache[key] = img
     return img
+  }
+
+  func image(packID: String?, version: Int?, scale: Int, fallbackColor: String) -> NSImage? {
+    if let url = Self.customSpriteURL(packID: packID, version: version, scale: scale),
+       let custom = NSImage(contentsOf: url) {
+      let key = "custom:\(packID ?? ""):\(version ?? 0):\(scale)"
+      cache[key] = custom
+      return custom
+    }
+    return image(color: fallbackColor, scale: scale)
+  }
+
+  static func customSpriteURL(packID: String?, version: Int?, scale: Int, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL? {
+    guard let packID, !packID.isEmpty, packID.count <= 128,
+          packID.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil,
+          let version, version > 0, (1...3).contains(scale) else { return nil }
+    return home.appendingPathComponent(".atolla/avatar-packs")
+      .appendingPathComponent(packID).appendingPathComponent(String(version))
+      .appendingPathComponent("sprite@\(scale * 16).png")
   }
 
   private func resolveURL(fileName: String) -> URL? {

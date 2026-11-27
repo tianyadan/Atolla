@@ -2,10 +2,12 @@ import { App } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
-import { fetchAgents, fetchPendingInstancePermissions, getUnlockToken } from '../api'
+import { fetchAgents, fetchAvatarPackTombstones, fetchPendingInstancePermissions, getUnlockToken } from '../api'
 import { buildIslandEvents, selectIslandPresentation } from '../islandEvents'
 import { resetIslandSyncKey, syncIslandPresentation } from '../islandLiveActivity'
 import { subscribeIslandSyncInvalidation } from '../islandSyncInvalidation'
+import { deleteCachedAvatarPackTombstones } from '../jelly/avatarPack'
+import { deleteNativeAvatarPackTombstones, prefetchMirroredAvatarPacks } from '../nativeAvatarPacks'
 
 const POLL_MS_FG = 30_000
 
@@ -22,6 +24,29 @@ export function IslandBusySyncHost() {
 
   useEffect(() => {
     instanceRef.current = instanceId
+  }, [instanceId])
+
+  useEffect(() => {
+    if (!instanceId || !getUnlockToken(instanceId)) return undefined
+    let cancelled = false
+    const cleanup = async () => {
+      try {
+        const tombstones = await fetchAvatarPackTombstones(instanceId)
+        if (cancelled) return
+        await Promise.all([
+          deleteCachedAvatarPackTombstones(instanceId, tombstones),
+          deleteNativeAvatarPackTombstones(tombstones),
+        ])
+      } catch {
+        /* 旧版中继或临时离线不影响头像展示，下轮继续同步。 */
+      }
+    }
+    void cleanup()
+    const timer = window.setInterval(() => { void cleanup() }, POLL_MS_FG)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
   }, [instanceId])
 
   useEffect(() => {
@@ -49,6 +74,7 @@ export function IslandBusySyncHost() {
           fetchPendingInstancePermissions(id),
         ])
         if (cancelled || gen !== genRef.current) return
+        await prefetchMirroredAvatarPacks(id, agents)
         const events = buildIslandEvents(id, agents, permissions)
         await syncIslandPresentation(selectIslandPresentation(events), id)
       } catch {

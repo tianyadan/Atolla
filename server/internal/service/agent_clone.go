@@ -150,6 +150,11 @@ func shouldEmitTaskPlanAsk(a *store.ManagedAgent, skip bool) bool {
 // CopyManagedAgent 复制配置、新建独立会话，并异步隐藏初始化。
 // jellyColor 为 nil 时按新员工 id 自动分配；非 nil 须为合法色。
 func (s *Service) CopyManagedAgent(ctx context.Context, srcID int64, name, avatarURL string, jellyColor *string) (*store.ManagedAgent, error) {
+	return s.CopyManagedAgentWithAvatar(ctx, srcID, name, avatarURL, jellyColor, nil, nil)
+}
+
+// CopyManagedAgentWithAvatar 复制员工并允许显式选择系统头像或自定义素材版本。
+func (s *Service) CopyManagedAgentWithAvatar(ctx context.Context, srcID int64, name, avatarURL string, jellyColor *string, avatarPackID *string, avatarPackVersion *int) (*store.ManagedAgent, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, fmt.Errorf("name required")
@@ -172,6 +177,25 @@ func (s *Service) CopyManagedAgent(ctx context.Context, srcID int64, name, avata
 		return nil, ErrAgentInitializing
 	}
 	draft := NewCloneFromSource(*src, name, avatarURL, explicit)
+	if avatarPackID != nil || avatarPackVersion != nil {
+		if avatarPackID == nil || avatarPackVersion == nil {
+			return nil, fmt.Errorf("avatar pack id and version must be set together")
+		}
+		draft.AvatarPackID = strings.TrimSpace(*avatarPackID)
+		draft.AvatarPackVersion = *avatarPackVersion
+	} else {
+		draft.AvatarPackID = src.AvatarPackID
+		draft.AvatarPackVersion = src.AvatarPackVersion
+	}
+	if draft.AvatarPackID != "" {
+		version, err := s.Store.GetAvatarPackVersion(ctx, draft.AvatarPackID, draft.AvatarPackVersion)
+		if err != nil {
+			return nil, err
+		}
+		if version == nil {
+			return nil, store.ErrAvatarPackNotFound
+		}
+	}
 	id, err := s.Store.InsertClonedManagedAgent(ctx, draft)
 	if err != nil {
 		return nil, err
