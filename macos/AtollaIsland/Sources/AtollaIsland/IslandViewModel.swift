@@ -18,11 +18,18 @@ final class IslandViewModel: ObservableObject {
   var displayMode: IslandDisplayMode = .notch
   var compactMergedPreference = false
   var onCompactPreferenceChange: ((Bool) -> Void)?
+  /// 空态轻点回弹；每次点击递增，视图据此播放缩放+阴影。
+  @Published private(set) var idleBounceToken: Int = 0
 
-  var expandedWidth: CGFloat { notchWidth + IslandMetrics.expandedExtraWidth }
-  var expandedHeight: CGFloat { IslandMetrics.expandedHeight(notchH: notchHeight) }
+  var expandedWidth: CGFloat {
+    IslandMetrics.expandedWidth(compactWidth: notchWidth, mode: displayMode)
+  }
+  var expandedHeight: CGFloat {
+    IslandMetrics.expandedHeight(compactHeight: notchHeight, rowCount: events.count)
+  }
   var events: [IslandEvent] { presentation.items }
   var wantsCompactMerged: Bool { compactMergedPreference && !events.isEmpty }
+  var canExpand: Bool { !events.isEmpty }
 
   func start() {
     reloadConfig()
@@ -87,18 +94,30 @@ final class IslandViewModel: ObservableObject {
     )
   }
 
-  /// 点主岛：直接 morph 展开
+  /// 点主岛：有任务则 morph 展开；无任务只做轻点回弹，不展开空面板。
   func requestExpandFromMain() {
+    guard canExpand else {
+      requestIdleBounce()
+      return
+    }
     morph.expand(toWidth: expandedWidth, toHeight: expandedHeight)
   }
 
-  /// 点副岛：merge → 顺势 expand（禁止直接 expanded）
+  /// 点副岛：merge → 顺势 expand（禁止直接 expanded）。无任务时不展开。
   func requestMergeThenExpand(travel: CGFloat) {
+    guard canExpand else {
+      requestIdleBounce()
+      return
+    }
     morph.mergeThenExpand(
       toWidth: expandedWidth,
       toHeight: expandedHeight,
       travelDistance: travel
     )
+  }
+
+  func requestIdleBounce() {
+    idleBounceToken += 1
   }
 
   /// 兼容旧名
