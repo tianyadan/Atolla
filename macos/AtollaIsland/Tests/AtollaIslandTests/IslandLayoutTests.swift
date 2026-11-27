@@ -345,4 +345,19 @@ final class IslandLayoutTests: XCTestCase {
       IslandCompactSwipe.shouldCommit(translationX: 10, predictedX: 10, travel: travel, merging: false)
     )
   }
+
+  func testExpandingKeepsTopEdgeFlushWhenTopOffsetIsZero() {
+    var layout = IslandLayout.default
+    layout.topYRatio = 1
+    let collapsed = layout.frame(contentSize: contentSize, screenFrame: screenFrame)
+    let expanded = layout.frame(
+      contentSize: CGSize(width: contentSize.width + 120, height: contentSize.height + 108),
+      screenFrame: screenFrame
+    )
+
+    XCTAssertEqual(collapsed.maxY, screenFrame.maxY, accuracy: 0.001)
+    XCTAssertEqual(expanded.maxY, screenFrame.maxY, accuracy: 0.001)
+    XCTAssertEqual(expanded.maxY, collapsed.maxY, accuracy: 0.001)
+    XCTAssertGreaterThan(expanded.height, collapsed.height)
+  }
 }

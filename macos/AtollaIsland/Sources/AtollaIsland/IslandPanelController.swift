@@ -64,10 +64,10 @@ final class IslandPanelController {
     }
 
     let root = makeRootView()
-    let view = NSHostingView(rootView: root)
+    let view = IslandHostingView(rootView: root)
     hosting = view
 
-    let panel = NSPanel(
+    let panel = IslandPanel(
       contentRect: NSRect(x: 0, y: 0, width: collapsedSize.width, height: collapsedSize.height),
       styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered,
@@ -535,5 +535,21 @@ private extension CGRect {
       width: width,
       height: height
     )
+  }
+}
+
+/// 允许贴到屏幕物理顶边（菜单栏 / 刘海区域）。
+/// 系统默认会把窗口约束到 visibleFrame 下方；收起时窗口较窄还能留在切口里，
+/// 展开变宽后就会被推下去，即使布局「距顶部 = 0」也会露出缝隙。
+final class IslandPanel: NSPanel {
+  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+    frameRect
+  }
+}
+
+/// 不要把屏幕刘海的 safeAreaInsets 传给 SwiftUI，否则内容会被顶下去一道缝。
+final class IslandHostingView<Content: View>: NSHostingView<Content> {
+  override var safeAreaInsets: NSEdgeInsets {
+    NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
   }
 }
