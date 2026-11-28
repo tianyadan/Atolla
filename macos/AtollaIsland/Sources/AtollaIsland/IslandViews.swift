@@ -479,98 +479,122 @@ struct IslandRootView: View {
     let rowH = IslandMetrics.expandedRowHeight(rowCount: max(visibleCount, 1), hasOverflow: hasOverflow)
 
     return ZStack(alignment: .topTrailing) {
-      // 任何情况都不展示竖直滚动条（内容可滚，指示器隐藏）
-      ScrollView(.vertical, showsIndicators: false) {
-        VStack(spacing: 0) {
-          if !model.errorText.isEmpty {
-            Text(model.errorText)
-              .font(.system(size: 11))
-              .foregroundStyle(.orange.opacity(0.95))
-              .padding(.horizontal, 12)
-              .padding(.vertical, 6)
-              .frame(maxWidth: .infinity, alignment: .leading)
-          }
+      expandedEventList(rowHeight: rowH, hasOverflow: hasOverflow)
+      expandedCollapseButton
+    }
+    .frame(width: width, alignment: .top)
+  }
 
-          if model.events.isEmpty {
-            // 空态保留作兜底；无任务时点击不会展开到这里。
-            VStack(spacing: 5) {
-              IslandEmptyBusyIcon()
-                .frame(width: 18, height: 18)
-                .foregroundStyle(.white.opacity(0.28))
-              Text(model.hasConfig ? "暂无数字人事件" : "请先登录管理台同步凭证")
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.4))
-                .multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-          } else {
-            ForEach(Array(model.events.prefix(Int(IslandMetrics.maxVisibleRows)).enumerated()), id: \.element.id) { index, event in
-              Button { model.open(event) } label: {
-                HStack(spacing: 8) {
-                  if event.kind == .running {
-                    JellyAvatarView(
-                      color: event.jelly_color ?? "blue",
-                      avatarPackID: event.avatar_pack_id,
-                      avatarPackVersion: event.avatar_pack_version,
-                      size: 18,
-                      state: .from(agentStatus: event.status, reason: nil)
-                    )
-                  } else {
-                    IslandStatusSymbol(kind: event.kind, size: 18)
-                  }
-                  VStack(alignment: .leading, spacing: 1) {
-                    Text(event.agent_name)
-                      .font(.system(size: 12, weight: .medium))
-                      .foregroundStyle(.white)
-                      .lineLimit(1)
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                      Text(event.subtitle(now: context.date))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.5))
-                        .lineLimit(1)
-                    }
-                  }
-                  Spacer(minLength: 0)
-                  Text(event.displayStatus)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(statusColor(for: event.kind).opacity(0.9))
-                }
-                .padding(.horizontal, 10)
-                .padding(.trailing, 16)
-                .frame(height: rowH)
-                .contentShape(Rectangle())
-              }
-              .buttonStyle(IslandPressStyle())
-              .opacity(Double(min(1, max(0, morph.contentProgress * 1.4 - CGFloat(index) * 0.18))))
-            }
-            if hasOverflow {
-              Text("还有 \(model.presentation.count - Int(IslandMetrics.maxVisibleRows)) 项")
-                .font(.system(size: 9))
-                .foregroundStyle(.white.opacity(0.38))
-                .frame(maxWidth: .infinity, height: 12)
-            }
+  /// 拆分展开列表，避免 SwiftUI 的大型泛型表达式触发编译器类型推断超时。
+  private func expandedEventList(rowHeight: CGFloat, hasOverflow: Bool) -> some View {
+    ScrollView(.vertical, showsIndicators: false) {
+      VStack(spacing: 0) {
+        if !model.errorText.isEmpty {
+          expandedErrorText
+        }
+
+        if model.events.isEmpty {
+          expandedEmptyState
+        } else {
+          ForEach(Array(model.events.prefix(Int(IslandMetrics.maxVisibleRows)).enumerated()), id: \.element.id) { index, event in
+            expandedEventRow(event, index: index, rowHeight: rowHeight)
+          }
+          if hasOverflow {
+            Text("还有 \(model.presentation.count - Int(IslandMetrics.maxVisibleRows)) 项")
+              .font(.system(size: 9))
+              .foregroundStyle(.white.opacity(0.38))
+              .frame(height: 12)
+              .frame(maxWidth: .infinity)
           }
         }
       }
-      .scrollIndicators(.hidden)
-      .padding(.vertical, IslandMetrics.expandedVerticalPadding)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-
-      Button { model.requestCollapse() } label: {
-        Image(systemName: "xmark")
-          .font(.system(size: 8, weight: .bold))
-          .foregroundStyle(.white.opacity(0.45))
-          .frame(width: 16, height: 16)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(IslandPressStyle())
-      .help("收起")
-      .padding(.top, 8)
-      .padding(.trailing, 10)
     }
-    .frame(width: width, alignment: .top)
+    .scrollIndicators(.hidden)
+    .padding(.vertical, IslandMetrics.expandedVerticalPadding)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+  }
+
+  private var expandedErrorText: some View {
+    Text(model.errorText)
+      .font(.system(size: 11))
+      .foregroundStyle(.orange.opacity(0.95))
+      .padding(.horizontal, 12)
+      .padding(.vertical, 6)
+      .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private var expandedEmptyState: some View {
+    VStack(spacing: 5) {
+      IslandEmptyBusyIcon()
+        .frame(width: 18, height: 18)
+        .foregroundStyle(.white.opacity(0.28))
+      Text(model.hasConfig ? "暂无数字人事件" : "请先登录管理台同步凭证")
+        .font(.system(size: 10))
+        .foregroundStyle(.white.opacity(0.4))
+        .multilineTextAlignment(.center)
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+  }
+
+  private func expandedEventRow(_ event: IslandEvent, index: Int, rowHeight: CGFloat) -> some View {
+    Button { model.open(event) } label: {
+      HStack(spacing: 8) {
+        expandedEventIcon(event)
+        VStack(alignment: .leading, spacing: 1) {
+          Text(event.agent_name)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+          TimelineView(.periodic(from: .now, by: 1)) { context in
+            Text(event.subtitle(now: context.date))
+              .font(.system(size: 10))
+              .foregroundStyle(.white.opacity(0.5))
+              .lineLimit(1)
+          }
+        }
+        Spacer(minLength: 0)
+        Text(event.displayStatus)
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(statusColor(for: event.kind).opacity(0.9))
+      }
+      .padding(.horizontal, 10)
+      .padding(.trailing, 16)
+      .frame(height: rowHeight)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(IslandPressStyle())
+    .opacity(Double(min(1, max(0, morph.contentProgress * 1.4 - CGFloat(index) * 0.18))))
+  }
+
+  @ViewBuilder
+  private func expandedEventIcon(_ event: IslandEvent) -> some View {
+    if event.kind == .running {
+      JellyAvatarView(
+        color: event.jelly_color ?? "blue",
+        avatarPackID: event.avatar_pack_id,
+        avatarPackVersion: event.avatar_pack_version,
+        size: 18,
+        state: .from(agentStatus: event.status, reason: nil)
+      )
+    } else {
+      IslandStatusSymbol(kind: event.kind, size: 18)
+    }
+  }
+
+  private var expandedCollapseButton: some View {
+    Button { model.requestCollapse() } label: {
+      Image(systemName: "xmark")
+        .font(.system(size: 8, weight: .bold))
+        .foregroundStyle(.white.opacity(0.45))
+        .frame(width: 16, height: 16)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(IslandPressStyle())
+    .help("收起")
+    .padding(.top, 8)
+    .padding(.trailing, 10)
   }
 
   private var statusColor: Color { statusColor(for: model.presentation.active_kind) }

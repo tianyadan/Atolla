@@ -396,7 +396,7 @@ final class IslandLayoutTests: XCTestCase {
     XCTAssertEqual(size.height, 40, accuracy: 0.001)
   }
 
-  func testStoreMigratesLegacyDefaultPillOnceAndLeavesCustomSize() {
+  func testStoreMigratesLegacyDefaultPillOnceAndLeavesCustomSize() throws {
     let defaults = UserDefaults(suiteName: "AtollaIslandTests.pill-migrate.\(UUID().uuidString)")!
     let store = IslandLayoutStore(defaults: defaults)
     let displayID = "external"
@@ -405,11 +405,11 @@ final class IslandLayoutTests: XCTestCase {
     // 模拟升级前写入：清迁移标记后再按旧基线读一次。
     defaults.set(false, forKey: "atolla.island.pillSizeMigrated.v3." + displayID)
 
-    let defaultMigrated = store.load(displayID: displayID, mode: .pill)
-    XCTAssertEqual(defaultMigrated?.widthScale, 1, accuracy: 0.001)
-    XCTAssertEqual(defaultMigrated?.heightScale, 1, accuracy: 0.001)
+    let defaultMigrated = try XCTUnwrap(store.load(displayID: displayID, mode: .pill))
+    XCTAssertEqual(defaultMigrated.widthScale, 1, accuracy: 0.001)
+    XCTAssertEqual(defaultMigrated.heightScale, 1, accuracy: 0.001)
     XCTAssertEqual(
-      defaultMigrated?.scaledContentSize(IslandLayout.defaultPillSize, screenFrame: screenFrame),
+      defaultMigrated.scaledContentSize(IslandLayout.defaultPillSize, screenFrame: screenFrame),
       IslandLayout.defaultPillSize
     )
 
