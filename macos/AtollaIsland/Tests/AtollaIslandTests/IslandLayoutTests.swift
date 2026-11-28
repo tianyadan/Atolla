@@ -90,7 +90,7 @@ final class IslandLayoutTests: XCTestCase {
       screenFrame: screenFrame
     )
 
-    XCTAssertEqual(minimum.frame(contentSize: contentSize, screenFrame: screenFrame).width, 160)
+    XCTAssertEqual(minimum.frame(contentSize: contentSize, screenFrame: screenFrame).width, 80)
     XCTAssertEqual(maximum.frame(contentSize: contentSize, screenFrame: screenFrame).width, 640)
   }
 
@@ -359,5 +359,168 @@ final class IslandLayoutTests: XCTestCase {
     XCTAssertEqual(expanded.maxY, screenFrame.maxY, accuracy: 0.001)
     XCTAssertEqual(expanded.maxY, collapsed.maxY, accuracy: 0.001)
     XCTAssertGreaterThan(expanded.height, collapsed.height)
+  }
+
+  func testDefaultPillSizeMatchesOfficialCompactFrame() {
+    XCTAssertEqual(IslandLayout.defaultPillSize, CGSize(width: 110, height: 36))
+    XCTAssertEqual(IslandMetrics.defaultPillSize, CGSize(width: 110, height: 36))
+  }
+
+  func testMigratingLegacyDefaultPillLayoutUsesNewDefault() {
+    let layout = IslandLayout()
+    let migrated = layout.migratingLegacyPillSize(
+      from: IslandLayout.legacyDefaultPillSize,
+      to: IslandLayout.defaultPillSize
+    )
+    let screen = screenFrame
+    let size = migrated.scaledContentSize(IslandLayout.defaultPillSize, screenFrame: screen)
+
+    XCTAssertEqual(migrated.widthScale, 1, accuracy: 0.001)
+    XCTAssertEqual(migrated.heightScale, 1, accuracy: 0.001)
+    XCTAssertEqual(size, IslandLayout.defaultPillSize)
+  }
+
+  func testMigratingCustomPillLayoutKeepsAbsoluteSize() {
+    var layout = IslandLayout()
+    layout.isAspectRatioLocked = false
+    layout.widthScale = 200 / IslandLayout.legacyDefaultPillSize.width
+    layout.heightScale = 40 / IslandLayout.legacyDefaultPillSize.height
+
+    let migrated = layout.migratingLegacyPillSize(
+      from: IslandLayout.legacyDefaultPillSize,
+      to: IslandLayout.defaultPillSize
+    )
+    let size = migrated.scaledContentSize(IslandLayout.defaultPillSize, screenFrame: screenFrame)
+
+    XCTAssertEqual(size.width, 200, accuracy: 0.001)
+    XCTAssertEqual(size.height, 40, accuracy: 0.001)
+  }
+
+  func testStoreMigratesLegacyDefaultPillOnceAndLeavesCustomSize() {
+    let defaults = UserDefaults(suiteName: "AtollaIslandTests.pill-migrate.\(UUID().uuidString)")!
+    let store = IslandLayoutStore(defaults: defaults)
+    let displayID = "external"
+
+    store.save(IslandLayout(), displayID: displayID, mode: .pill)
+    // 模拟升级前写入：清迁移标记后再按旧基线读一次。
+    defaults.set(false, forKey: "atolla.island.pillSizeMigrated.v3." + displayID)
+
+    let defaultMigrated = store.load(displayID: displayID, mode: .pill)
+    XCTAssertEqual(defaultMigrated?.widthScale, 1, accuracy: 0.001)
+    XCTAssertEqual(defaultMigrated?.heightScale, 1, accuracy: 0.001)
+    XCTAssertEqual(
+      defaultMigrated?.scaledContentSize(IslandLayout.defaultPillSize, screenFrame: screenFrame),
+      IslandLayout.defaultPillSize
+    )
+
+    var custom = IslandLayout()
+    custom.isAspectRatioLocked = false
+    custom.widthScale = 200 / IslandLayout.legacyDefaultPillSize.width
+    custom.heightScale = 40 / IslandLayout.legacyDefaultPillSize.height
+    defaults.set(false, forKey: "atolla.island.pillSizeMigrated.v3." + displayID)
+    if let data = try? JSONEncoder().encode(custom) {
+      defaults.set(data, forKey: "atolla.island.layout." + displayID + ".pill")
+    }
+
+    let customMigrated = store.load(displayID: displayID, mode: .pill)!
+    let customSize = customMigrated.scaledContentSize(IslandLayout.defaultPillSize, screenFrame: screenFrame)
+    XCTAssertEqual(customSize.width, 200, accuracy: 0.001)
+    XCTAssertEqual(customSize.height, 40, accuracy: 0.001)
+
+    // 第二次加载不得再次按旧基线换算。
+    let again = store.load(displayID: displayID, mode: .pill)!
+    XCTAssertEqual(
+      again.scaledContentSize(IslandLayout.defaultPillSize, screenFrame: screenFrame),
+      customSize
+    )
+  }
+
+  func testExpandedHeightDependsOnRowCount() {
+    XCTAssertEqual(IslandMetrics.expandedHeight(compactHeight: 36, rowCount: 1), 68, accuracy: 0.001)
+    XCTAssertEqual(IslandMetrics.expandedHeight(compactHeight: 36, rowCount: 2), 90, accuracy: 0.001)
+    XCTAssertEqual(IslandMetrics.expandedHeight(compactHeight: 36, rowCount: 3), 112, accuracy: 0.001)
+    XCTAssertEqual(IslandMetrics.expandedHeight(compactHeight: 36, rowCount: 8), 112, accuracy: 0.001)
+    XCTAssertEqual(IslandMetrics.expandedHeight(compactHeight: 80, rowCount: 1), 80, accuracy: 0.001)
+  }
+
+  func testExpandedPillWidthUsesOfficialMinimumAndDoesNotShrink() {
+    XCTAssertEqual(IslandMetrics.expandedWidth(compactWidth: 110, mode: .pill), 260, accuracy: 0.001)
+    XCTAssertEqual(IslandMetrics.expandedWidth(compactWidth: 300, mode: .pill), 300, accuracy: 0.001)
+    XCTAssertEqual(IslandMetrics.expandedWidth(compactWidth: 185, mode: .notch), 305, accuracy: 0.001)
+  }
+
+  func testExpandedPillRadiusIsContinuousRectNotCapsule() {
+    let compact = IslandMetrics.pillCornerRadius(height: 36)
+    let oneRow = IslandMetrics.pillCornerRadius(height: 68)
+    let threeRows = IslandMetrics.pillCornerRadius(height: 112)
+
+    XCTAssertEqual(compact, 18, accuracy: 0.001)
+    XCTAssertEqual(oneRow, 22, accuracy: 0.001)
+    XCTAssertEqual(threeRows, 19, accuracy: 0.001)
+    XCTAssertLessThan(oneRow, 68 / 2 - 8)
+    XCTAssertLessThan(threeRows, 112 / 2 - 20)
+  }
+
+  @MainActor
+  func testEmptyClickDoesNotExpandAndRequestsBounce() {
+    let model = IslandViewModel()
+    model.displayMode = .pill
+    model.notchWidth = 110
+    model.notchHeight = 36
+    model.presentation = .empty
+
+    XCTAssertFalse(model.canExpand)
+    model.requestExpandFromMain()
+
+    XCTAssertFalse(model.morph.targetExpanded)
+    XCTAssertEqual(model.morph.phase, .collapsed)
+    XCTAssertEqual(model.idleBounceToken, 1)
+  }
+
+  @MainActor
+  func testClickWithTasksExpandsToContentHeight() {
+    let model = IslandViewModel()
+    model.displayMode = .pill
+    model.notchWidth = 110
+    model.notchHeight = 36
+    model.presentation = IslandPresentation(
+      active_kind: .completed,
+      count: 1,
+      items: [Self.sampleEvent(id: "a")]
+    )
+
+    XCTAssertTrue(model.canExpand)
+    XCTAssertEqual(model.expandedWidth, 260, accuracy: 0.001)
+    XCTAssertEqual(model.expandedHeight, 68, accuracy: 0.001)
+    model.requestExpandFromMain()
+    XCTAssertTrue(model.morph.targetExpanded)
+    XCTAssertEqual(model.idleBounceToken, 0)
+
+    model.presentation = IslandPresentation(
+      active_kind: .completed,
+      count: 3,
+      items: [Self.sampleEvent(id: "a"), Self.sampleEvent(id: "b"), Self.sampleEvent(id: "c")]
+    )
+    XCTAssertEqual(model.expandedHeight, 112, accuracy: 0.001)
+  }
+
+  private static func sampleEvent(id: String) -> IslandEvent {
+    IslandEvent(
+      id: id,
+      kind: .completed,
+      agent_id: 1,
+      agent_name: "全栈-小 A",
+      status: "completed",
+      jelly_color: "green",
+      avatar_pack_id: nil,
+      avatar_pack_version: nil,
+      group_name: "Atolla 研发组",
+      occurred_at: "2026-11-27T10:48:00Z",
+      duration_ms: 33_000,
+      summary: nil,
+      request_id: nil,
+      progress: nil,
+      plan_phase: nil
+    )
   }
 }

@@ -4,6 +4,12 @@ import SwiftUI
 /// 灵动岛静态尺寸（动画节奏见 IslandMorphDriver）。
 enum IslandMetrics {
   static let expandedExtraWidth: CGFloat = 120
+  static let expandedMinWidth: CGFloat = 260
+  static let expandedHeightOneRow: CGFloat = 68
+  static let expandedHeightThreeRows: CGFloat = 112
+  static let expandedRadiusOneRow: CGFloat = 22
+  static let expandedRadiusThreeRows: CGFloat = 19
+  static let expandedVerticalPadding: CGFloat = 12
   static let rowHeight: CGFloat = 34
   static let maxVisibleRows: CGFloat = 3
   static let listBottomPad: CGFloat = 6
@@ -13,6 +19,7 @@ enum IslandMetrics {
   static let defaultPillSize = IslandLayout.defaultPillSize
   /// 并入收起时主岛加宽，以容纳内嵌角标
   static let compactMergedExtraWidth: CGFloat = 28
+  static let idleBounceScale: CGFloat = 1.08
 
   static func collapsedSize(mode: IslandDisplayMode, notch: NotchGeometry) -> CGSize {
     switch mode {
@@ -21,12 +28,52 @@ enum IslandMetrics {
     }
   }
 
-  static var fixedListHeight: CGFloat {
-    maxVisibleRows * rowHeight + listBottomPad
+  static func visibleRowCount(eventCount: Int) -> Int {
+    min(Int(maxVisibleRows), max(0, eventCount))
   }
 
-  static func expandedHeight(notchH: CGFloat) -> CGFloat {
-    notchH + 1 + fixedListHeight
+  /// 药丸展开宽默认 260，且不小于收起宽；刘海仍用切口宽 + 额外宽度。
+  static func expandedWidth(compactWidth: CGFloat, mode: IslandDisplayMode) -> CGFloat {
+    switch mode {
+    case .pill: return max(expandedMinWidth, compactWidth)
+    case .notch: return compactWidth + expandedExtraWidth
+    }
+  }
+
+  /// 展开高度随行数变化：1 行约 68，3 行最多 112。不小于收起高度，避免展开时变矮。
+  static func expandedHeight(compactHeight: CGFloat, rowCount: Int) -> CGFloat {
+    let rows = min(Int(maxVisibleRows), max(1, rowCount))
+    let content: CGFloat
+    switch rows {
+    case 1: content = expandedHeightOneRow
+    case 2: content = (expandedHeightOneRow + expandedHeightThreeRows) / 2
+    default: content = expandedHeightThreeRows
+    }
+    return max(content, compactHeight)
+  }
+
+  /// 药丸外形圆角：收起时等于高/2（胶囊）；68→22、112→19，保证 1 行不是胶囊、3 行顶底可见平直。
+  static func pillCornerRadius(height: CGFloat) -> CGFloat {
+    let h = max(height, 1)
+    let compactH = defaultPillSize.height
+    if h <= compactH + 0.5 {
+      return h / 2
+    }
+    if h < expandedHeightOneRow {
+      let t = (h - compactH) / max(expandedHeightOneRow - compactH, 1)
+      let radius = (compactH / 2) + (expandedRadiusOneRow - compactH / 2) * t
+      return min(radius, h / 2 - 1)
+    }
+    let t = min(1, (h - expandedHeightOneRow) / max(expandedHeightThreeRows - expandedHeightOneRow, 1))
+    return expandedRadiusOneRow + (expandedRadiusThreeRows - expandedRadiusOneRow) * t
+  }
+
+  /// 展开列表行高：在内容框内均分，给顶底 padding 和「还有 N 项」留位。
+  static func expandedRowHeight(rowCount: Int, hasOverflow: Bool) -> CGFloat {
+    let rows = max(1, min(Int(maxVisibleRows), rowCount))
+    let total = expandedHeight(compactHeight: 0, rowCount: rows)
+    let overflowH: CGFloat = hasOverflow ? 12 : 0
+    return max(26, (total - expandedVerticalPadding * 2 - overflowH) / CGFloat(rows))
   }
 
   static var badgeSideExtra: CGFloat { badgeGap + badgeSize }
@@ -121,11 +168,13 @@ struct IslandRootView: View {
   var notch: NotchGeometry
   var displayMode: IslandDisplayMode
   @State private var isLayoutEditorHovering = false
+  @State private var bounceScale: CGFloat = 1
+  @State private var bounceShadow: CGFloat = 0
 
   private var collapsedSize: CGSize { IslandMetrics.collapsedSize(mode: displayMode, notch: notch) }
   private var collapsedW: CGFloat { collapsedSize.width }
   private var collapsedH: CGFloat { collapsedSize.height }
-  private var expandedW: CGFloat { collapsedW + IslandMetrics.expandedExtraWidth }
+  private var expandedW: CGFloat { IslandMetrics.expandedWidth(compactWidth: collapsedW, mode: displayMode) }
   private var eventCount: Int { model.presentation.count }
   private var showSecondary: Bool {
     eventCount > 0 && morph.secondaryInLayout && morph.contentProgress < 0.35
@@ -181,7 +230,7 @@ struct IslandRootView: View {
 
   var body: some View {
     ZStack(alignment: .topLeading) {
-      // —— 主岛：刘海用 MacNotchShape，药丸用全圆角胶囊 ——
+      // —— 主岛：刘海用 MacNotchShape，药丸收起用胶囊、展开用连续圆角矩形 ——
       islandChrome
         .frame(width: shapeWidth, height: morph.height, alignment: .topLeading)
         .offset(x: mainLeadingX, y: 0)
@@ -238,6 +287,9 @@ struct IslandRootView: View {
     }
     // morph 已由 DisplayLink 逐帧插值，禁止 SwiftUI 隐式动画再插一层（会掉帧/卡顿）
     .transaction { $0.animation = nil }
+    // 空态回弹放在 transaction 之外，避免被关掉隐式动画
+    .scaleEffect(bounceScale)
+    .shadow(color: Color.black.opacity(bounceShadow > 0 ? 0.42 : 0), radius: bounceShadow, y: bounceShadow * 0.35)
     .ignoresSafeArea()
     .onAppear {
       morph.syncIdle(
@@ -248,7 +300,21 @@ struct IslandRootView: View {
       )
     }
     .onChange(of: eventCount) { _, count in
-      guard !morph.isAnimating, !morph.isInteractiveCompact, morph.phase == .collapsed else { return }
+      if count == 0, morph.targetExpanded {
+        model.requestCollapse()
+        return
+      }
+      guard !morph.isAnimating, !morph.isInteractiveCompact else { return }
+      if morph.targetExpanded {
+        morph.syncIdle(
+          width: model.expandedWidth,
+          height: model.expandedHeight,
+          expanded: true,
+          compactMerged: false
+        )
+        return
+      }
+      guard morph.phase == .collapsed else { return }
       morph.syncIdle(
         width: collapsedW,
         height: collapsedH,
@@ -256,16 +322,34 @@ struct IslandRootView: View {
         compactMerged: model.compactMergedPreference && count > 0
       )
     }
+    .onChange(of: model.idleBounceToken) { _, _ in
+      playIdleBounce()
+    }
     .onHover { isLayoutEditorHovering = $0 }
+  }
+
+  private func playIdleBounce() {
+    withAnimation(.spring(response: 0.22, dampingFraction: 0.55)) {
+      bounceScale = IslandMetrics.idleBounceScale
+      bounceShadow = 16
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+      withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) {
+        bounceScale = 1
+        bounceShadow = 0
+      }
+    }
   }
 
   @ViewBuilder
   private var islandChrome: some View {
     let line = Color.white.opacity(0.06 * morph.contentProgress)
     if displayMode == .pill {
-      Capsule(style: .continuous)
+      let radius = IslandMetrics.pillCornerRadius(height: morph.height)
+      let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+      shape
         .fill(Color.black)
-        .overlay(Capsule(style: .continuous).stroke(line, lineWidth: 0.5))
+        .overlay(shape.stroke(line, lineWidth: 0.5))
     } else {
       let notchShape = MacNotchShape.from(morph: morph)
       notchShape
@@ -390,24 +474,11 @@ struct IslandRootView: View {
   }
 
   private func expandedContent(width: CGFloat) -> some View {
-    VStack(spacing: 0) {
-      HStack(spacing: 0) {
-        Spacer(minLength: 0)
-        Button { model.requestCollapse() } label: {
-          Image(systemName: "xmark")
-            .font(.system(size: 9, weight: .bold))
-            .foregroundStyle(.white.opacity(0.45))
-            .frame(width: 18, height: 18)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(IslandPressStyle())
-        .help("收起")
-      }
-      .padding(.horizontal, 12)
-      .frame(width: width, height: collapsedH)
+    let visibleCount = IslandMetrics.visibleRowCount(eventCount: eventCount)
+    let hasOverflow = model.presentation.count > Int(IslandMetrics.maxVisibleRows)
+    let rowH = IslandMetrics.expandedRowHeight(rowCount: max(visibleCount, 1), hasOverflow: hasOverflow)
 
-      Divider().overlay(Color.white.opacity(0.08))
-
+    return ZStack(alignment: .topTrailing) {
       // 任何情况都不展示竖直滚动条（内容可滚，指示器隐藏）
       ScrollView(.vertical, showsIndicators: false) {
         VStack(spacing: 0) {
@@ -421,7 +492,7 @@ struct IslandRootView: View {
           }
 
           if model.events.isEmpty {
-            // 空态：紧凑居中，避免撑出滚动条
+            // 空态保留作兜底；无任务时点击不会展开到这里。
             VStack(spacing: 5) {
               IslandEmptyBusyIcon()
                 .frame(width: 18, height: 18)
@@ -433,7 +504,7 @@ struct IslandRootView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
           } else {
             ForEach(Array(model.events.prefix(Int(IslandMetrics.maxVisibleRows)).enumerated()), id: \.element.id) { index, event in
               Button { model.open(event) } label: {
@@ -443,11 +514,11 @@ struct IslandRootView: View {
                       color: event.jelly_color ?? "blue",
                       avatarPackID: event.avatar_pack_id,
                       avatarPackVersion: event.avatar_pack_version,
-                      size: 20,
+                      size: 18,
                       state: .from(agentStatus: event.status, reason: nil)
                     )
                   } else {
-                    IslandStatusSymbol(kind: event.kind, size: 20)
+                    IslandStatusSymbol(kind: event.kind, size: 18)
                   }
                   VStack(alignment: .leading, spacing: 1) {
                     Text(event.agent_name)
@@ -467,25 +538,37 @@ struct IslandRootView: View {
                     .foregroundStyle(statusColor(for: event.kind).opacity(0.9))
                 }
                 .padding(.horizontal, 10)
-                .frame(height: IslandMetrics.rowHeight)
+                .padding(.trailing, 16)
+                .frame(height: rowH)
                 .contentShape(Rectangle())
               }
               .buttonStyle(IslandPressStyle())
               .opacity(Double(min(1, max(0, morph.contentProgress * 1.4 - CGFloat(index) * 0.18))))
             }
-            if model.presentation.count > Int(IslandMetrics.maxVisibleRows) {
+            if hasOverflow {
               Text("还有 \(model.presentation.count - Int(IslandMetrics.maxVisibleRows)) 项")
                 .font(.system(size: 9))
                 .foregroundStyle(.white.opacity(0.38))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 3)
+                .frame(maxWidth: .infinity, height: 12)
             }
           }
         }
-        .padding(.bottom, IslandMetrics.listBottomPad)
       }
       .scrollIndicators(.hidden)
+      .padding(.vertical, IslandMetrics.expandedVerticalPadding)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+      Button { model.requestCollapse() } label: {
+        Image(systemName: "xmark")
+          .font(.system(size: 8, weight: .bold))
+          .foregroundStyle(.white.opacity(0.45))
+          .frame(width: 16, height: 16)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(IslandPressStyle())
+      .help("收起")
+      .padding(.top, 8)
+      .padding(.trailing, 10)
     }
     .frame(width: width, alignment: .top)
   }

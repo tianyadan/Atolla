@@ -99,7 +99,9 @@ struct IslandLayout: Codable, Equatable {
   static let `default` = IslandLayout()
   /// 药丸屏默认与屏幕顶（或菜单栏下沿）的间距。
   static let defaultPillGap: CGFloat = 10
-  static let defaultPillSize = CGSize(width: 160, height: 34)
+  static let defaultPillSize = CGSize(width: 110, height: 36)
+  /// 旧默认药丸尺寸；仅用于把仍为 160×34 的已存布局迁到 110×36。
+  static let legacyDefaultPillSize = CGSize(width: 160, height: 34)
 
   static func defaultPillTopInset(menuBarHeight: CGFloat = 0) -> CGFloat {
     max(0, menuBarHeight) + defaultPillGap
@@ -122,7 +124,7 @@ struct IslandLayout: Codable, Equatable {
     }
   }
 
-  private static let minimumSize = CGSize(width: 160, height: 18)
+  private static let minimumSize = CGSize(width: 80, height: 18)
   private static let maximumSize = CGSize(width: 640, height: 480)
 
   var centerXRatio: CGFloat = 0.5
@@ -311,6 +313,22 @@ struct IslandLayout: Codable, Equatable {
     updated.topYRatio = (frame.maxY - screenFrame.minY) / max(screenFrame.height, 1)
     return updated
   }
+
+  /// 已存缩放相对 `from` 基线。恰好等于旧默认则改用新默认 1×1；自定义尺寸保留绝对宽高。
+  func migratingLegacyPillSize(from old: CGSize, to new: CGSize) -> IslandLayout {
+    let absolute = CGSize(width: widthScale * old.width, height: heightScale * old.height)
+    var updated = self
+    let matchesLegacyDefault =
+      abs(absolute.width - old.width) < 0.5 && abs(absolute.height - old.height) < 0.5
+    if matchesLegacyDefault {
+      updated.widthScale = 1
+      updated.heightScale = 1
+    } else {
+      updated.widthScale = absolute.width / max(new.width, 1)
+      updated.heightScale = absolute.height / max(new.height, 1)
+    }
+    return updated
+  }
 }
 
 struct IslandLayoutSizeBounds {
@@ -325,6 +343,7 @@ final class IslandLayoutStore {
   private let modeKeyPrefix = "atolla.island.mode."
   private let compactKeyPrefix = "atolla.island.compact."
   private let targetDisplayKey = "atolla.island.targetDisplay"
+  private let pillSizeMigrationKeyPrefix = "atolla.island.pillSizeMigrated.v3."
 
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
@@ -344,6 +363,9 @@ final class IslandLayoutStore {
           let layout = try? JSONDecoder().decode(IslandLayout.self, from: data) else {
       return nil
     }
+    if mode == .pill {
+      return migrateLegacyPillLayoutIfNeeded(layout, displayID: displayID)
+    }
     return layout
   }
 
@@ -353,12 +375,21 @@ final class IslandLayoutStore {
     screenFrame: CGRect,
     topInset: CGFloat = IslandLayout.defaultPillGap
   ) -> IslandLayout {
-    load(displayID: displayID, mode: mode) ?? .defaultForMode(mode, screenFrame: screenFrame, topInset: topInset)
+    if let saved = load(displayID: displayID, mode: mode) {
+      return saved
+    }
+    if mode == .pill {
+      markPillSizeMigrated(displayID: displayID)
+    }
+    return .defaultForMode(mode, screenFrame: screenFrame, topInset: topInset)
   }
 
   func save(_ layout: IslandLayout, displayID: String, mode: IslandDisplayMode) {
     guard let data = try? JSONEncoder().encode(layout) else { return }
     defaults.set(data, forKey: layoutKey(displayID: displayID, mode: mode))
+    if mode == .pill {
+      markPillSizeMigrated(displayID: displayID)
+    }
   }
 
   func loadMode(displayID: String) -> IslandDisplayMode? {
@@ -398,5 +429,33 @@ final class IslandLayoutStore {
 
   private func compactKey(displayID: String, mode: IslandDisplayMode) -> String {
     compactKeyPrefix + displayID + "." + mode.rawValue
+  }
+
+  private func pillMigrationKey(displayID: String) -> String {
+    pillSizeMigrationKeyPrefix + displayID
+  }
+
+  private func hasMigratedPillSize(displayID: String) -> Bool {
+    defaults.bool(forKey: pillMigrationKey(displayID: displayID))
+  }
+
+  private func markPillSizeMigrated(displayID: String) {
+    defaults.set(true, forKey: pillMigrationKey(displayID: displayID))
+  }
+
+  /// 一次性把相对旧 160×34 的缩放改到新 110×36 基线；已迁移过的显示器不再改。
+  private func migrateLegacyPillLayoutIfNeeded(_ layout: IslandLayout, displayID: String) -> IslandLayout {
+    if hasMigratedPillSize(displayID: displayID) {
+      return layout
+    }
+    let migrated = layout.migratingLegacyPillSize(
+      from: IslandLayout.legacyDefaultPillSize,
+      to: IslandLayout.defaultPillSize
+    )
+    markPillSizeMigrated(displayID: displayID)
+    if let data = try? JSONEncoder().encode(migrated) {
+      defaults.set(data, forKey: layoutKey(displayID: displayID, mode: .pill))
+    }
+    return migrated
   }
 }
