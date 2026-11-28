@@ -504,6 +504,30 @@ final class IslandLayoutTests: XCTestCase {
     XCTAssertEqual(model.expandedHeight, 112, accuracy: 0.001)
   }
 
+  func testEventAvatarAssetPreservesCustomPackForEveryIslandState() {
+    let event = IslandEvent(
+      id: "custom-avatar",
+      kind: .running,
+      agent_id: 1,
+      agent_name: "全栈-小 A",
+      status: "running",
+      jelly_color: "yellow",
+      avatar_pack_id: "pack_custom_01",
+      avatar_pack_version: 7,
+      group_name: "Atolla 研发组",
+      occurred_at: "2026-11-27T10:48:00Z",
+      duration_ms: nil,
+      summary: nil,
+      request_id: nil,
+      progress: nil,
+      plan_phase: nil
+    )
+
+    XCTAssertEqual(event.avatarAsset.color, "yellow")
+    XCTAssertEqual(event.avatarAsset.packID, "pack_custom_01")
+    XCTAssertEqual(event.avatarAsset.packVersion, 7)
+  }
+
   private static func sampleEvent(id: String) -> IslandEvent {
     IslandEvent(
       id: id,

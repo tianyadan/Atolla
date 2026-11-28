@@ -368,9 +368,8 @@ struct IslandRootView: View {
       HStack(spacing: 1) {
         if model.presentation.active_kind == .running {
           JellyAvatarView(
-            color: model.events.first?.jelly_color ?? "blue",
-            avatarPackID: model.events.first?.avatar_pack_id,
-            avatarPackVersion: model.events.first?.avatar_pack_version,
+            asset: model.events.first?.avatarAsset
+              ?? IslandAvatarAsset(color: "blue", packID: nil, packVersion: nil),
             size: 10,
             state: .working
           )
@@ -435,7 +434,8 @@ struct IslandRootView: View {
     return HStack(spacing: 1) {
       if model.presentation.active_kind == .running {
         JellyAvatarView(
-          color: model.events.first?.jelly_color ?? "blue",
+          asset: model.events.first?.avatarAsset
+            ?? IslandAvatarAsset(color: "blue", packID: nil, packVersion: nil),
           size: 10,
           state: .working
         )
@@ -572,9 +572,7 @@ struct IslandRootView: View {
   private func expandedEventIcon(_ event: IslandEvent) -> some View {
     if event.kind == .running {
       JellyAvatarView(
-        color: event.jelly_color ?? "blue",
-        avatarPackID: event.avatar_pack_id,
-        avatarPackVersion: event.avatar_pack_version,
+        asset: event.avatarAsset,
         size: 18,
         state: .from(agentStatus: event.status, reason: nil)
       )

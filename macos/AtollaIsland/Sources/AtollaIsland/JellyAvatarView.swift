@@ -149,6 +149,19 @@ struct JellyAvatarView: View {
   }
 }
 
+extension JellyAvatarView {
+  /// 从事件的统一头像配置创建视图，确保自定义头像包在所有岛状态中保持一致。
+  init(asset: IslandAvatarAsset, size: CGFloat = 22, state: JellyAnimState = .working) {
+    self.init(
+      color: asset.color,
+      avatarPackID: asset.packID,
+      avatarPackVersion: asset.packVersion,
+      size: size,
+      state: state
+    )
+  }
+}
+
 /// 精灵图缓存：稳定目录 / 可执行旁 →（可选）Bundle.module
 enum JellySpriteStore {
   static let shared = JellySpriteStoreBox()

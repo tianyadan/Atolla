@@ -8,6 +8,13 @@ enum IslandEventKind: String, Codable {
   case completed
 }
 
+/// 灵动岛各状态共用的头像素材定位信息，避免收起/展开分支漏传自定义头像包。
+struct IslandAvatarAsset: Equatable {
+  let color: String
+  let packID: String?
+  let packVersion: Int?
+}
+
 struct IslandEvent: Identifiable, Codable, Equatable {
   let id: String
   let kind: IslandEventKind
@@ -26,6 +33,14 @@ struct IslandEvent: Identifiable, Codable, Equatable {
   let progress: Int?
   /// atolla.task_plan.v1 phase
   let plan_phase: String?
+
+  var avatarAsset: IslandAvatarAsset {
+    IslandAvatarAsset(
+      color: jelly_color ?? "blue",
+      packID: avatar_pack_id,
+      packVersion: avatar_pack_version
+    )
+  }
 
   var displayStatus: String {
     switch kind {
