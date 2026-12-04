@@ -1,0 +1,108 @@
+name: Update AltStore Source
+
+on:
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing GitHub Release tag to publish to AltSource
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: altstore-source-main
+  cancel-in-progress: false
+
+jobs:
+  update-source:
+    name: Validate IPA and update source
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout public main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Resolve release tag
+        id: release
+        env:
+          RELEASE_EVENT_TAG: ${{ github.event.release.tag_name }}
+          DISPATCH_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
+            tag="$RELEASE_EVENT_TAG"
+          else
+            tag="$DISPATCH_TAG"
+          fi
+          if [[ -z "$tag" || "$tag" == *[^A-Za-z0-9._-]* ]]; then
+            echo "Invalid release tag: $tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Download IPA and checksum
+        id: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        shell: bash
+        run: |
+          download_dir="$RUNNER_TEMP/atolla-release"
+          mkdir -p "$download_dir"
+          gh release view "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json tagName,publishedAt,body,assets,url \
+            > "$download_dir/release.json"
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern '*.ipa' \
+            --pattern '*.ipa.sha256' \
+            --dir "$download_dir"
+
+          mapfile -t ipa_files < <(find "$download_dir" -maxdepth 1 -type f -name '*.ipa' -print)
+          mapfile -t checksum_files < <(find "$download_dir" -maxdepth 1 -type f -name '*.ipa.sha256' -print)
+          if [[ "${#ipa_files[@]}" -ne 1 || "${#checksum_files[@]}" -ne 1 ]]; then
+            echo "Release must contain exactly one .ipa and one .ipa.sha256 asset" >&2
+            exit 1
+          fi
+          echo "ipa=${ipa_files[0]}" >> "$GITHUB_OUTPUT"
+          echo "checksum=${checksum_files[0]}" >> "$GITHUB_OUTPUT"
+          echo "release_json=$download_dir/release.json" >> "$GITHUB_OUTPUT"
+
+      - name: Run updater tests
+        run: python3 scripts/test_update_altstore_source.py
+
+      - name: Verify release and update AltSource
+        run: |
+          python3 scripts/update-altstore-source.py update \
+            --source altstore.json \
+            --ipa "${{ steps.assets.outputs.ipa }}" \
+            --checksum "${{ steps.assets.outputs.checksum }}" \
+            --release-json "${{ steps.assets.outputs.release_json }}" \
+            --bundle-id com.atolla.mobile
+          python3 scripts/update-altstore-source.py validate \
+            --source altstore.json \
+            --bundle-id com.atolla.mobile
+
+      - name: Commit source update
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        shell: bash
+        run: |
+          if git diff --quiet -- altstore.json; then
+            echo "AltSource already contains $RELEASE_TAG"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add altstore.json
+          git commit -m "chore(altstore): publish $RELEASE_TAG"
+          git push origin HEAD:main

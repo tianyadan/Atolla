@@ -1,0 +1,47 @@
+{
+  "name": "Atolla",
+  "identifier": "com.atolla.altstore.source",
+  "subtitle": "Atolla iOS 自动更新源",
+  "description": "通过 AltStore Classic 获取 Atolla 多设备移动终端及后续更新。",
+  "iconURL": "https://raw.githubusercontent.com/tianyadan/Atolla/main/remote-relay/web/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512%402x.png",
+  "website": "https://github.com/tianyadan/Atolla",
+  "tintColor": "#171717",
+  "featuredApps": [
+    "com.atolla.mobile"
+  ],
+  "apps": [
+    {
+      "name": "Atolla",
+      "bundleIdentifier": "com.atolla.mobile",
+      "developerName": "Atolla Team",
+      "subtitle": "多设备 AI Agent 移动终端",
+      "localizedDescription": "Atolla 是面向多设备场景的移动终端，可连接 Atolla 实例并随时与数字员工协作。",
+      "iconURL": "https://raw.githubusercontent.com/tianyadan/Atolla/main/remote-relay/web/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512%402x.png",
+      "tintColor": "#171717",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "0.2.8",
+          "buildVersion": "5",
+          "date": "2026-12-04T06:55:02Z",
+          "localizedDescription": "首次提供 AltStore 自动更新源。此版本为未签名侧载版本，由 AltStore 在安装时重新签名。",
+          "downloadURL": "https://github.com/tianyadan/Atolla/releases/download/ios-v0.2.8-build5-20261204-145423/Atolla-ios-v0.2.8-build5-20261204-145423-unsigned.ipa",
+          "size": 6381781,
+          "minOSVersion": "16.2"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.security.application-groups"
+        ],
+        "privacy": {
+          "NSCameraUsageDescription": "用于拍照后发送给数字员工",
+          "NSFaceIDUsageDescription": "用于确认发送实例解锁验证码",
+          "NSLocalNetworkUsageDescription": "用于连接同一 Wi-Fi 下的 Atolla 中继服务",
+          "NSPhotoLibraryUsageDescription": "用于在对话中选择图片发送给数字员工"
+        }
+      }
+    }
+  ],
+  "news": []
+}
