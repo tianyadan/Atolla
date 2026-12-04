@@ -24,7 +24,7 @@
           "version": "0.2.8",
           "buildVersion": "5",
           "date": "2026-12-04T06:55:02Z",
-          "localizedDescription": "首次提供 AltStore 自动更新源。此版本为未签名侧载版本，由 AltStore 在安装时重新签名。",
+          "localizedDescription": "# Atolla iOS 未签名侧载版\n\n- 版本：`0.2.8`\n- 构建号：`5`\n- Bundle ID：`com.atolla.mobile`\n- 源码提交：`5cbe676ab01a1bdb10c4c348838fa081b00af151`\n- 本地工作区：`clean`\n- IPA SHA-256：`2b1624ffa6df8c97fabf10a1c1e3a53772e3828da2d3232aaaa2d1a7e6d82589`\n\n此 IPA 未使用 Apple 证书签名，请通过 AltStore、SideStore 等侧载工具重新签名后安装。",
           "downloadURL": "https://github.com/tianyadan/Atolla/releases/download/ios-v0.2.8-build5-20261204-145423/Atolla-ios-v0.2.8-build5-20261204-145423-unsigned.ipa",
           "size": 6381781,
           "minOSVersion": "16.2"
