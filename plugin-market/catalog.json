@@ -1,0 +1,87 @@
+{
+  "title": {
+    "en": "Atolla Plugin Market",
+    "zh-cn": "Atolla 插件市场"
+  },
+  "description": {
+    "en": "Curated DeepSeek Harness tool bundles for Atolla agents.",
+    "zh-cn": "为 Atolla 数字员工审核的 DeepSeek Harness 工具插件。"
+  },
+  "metadata": {
+    "categories": {
+      "automation": {
+        "title": {
+          "en": "Automation",
+          "zh-cn": "自动化"
+        }
+      },
+      "developer": {
+        "title": {
+          "en": "Developer Tools",
+          "zh-cn": "开发工具"
+        }
+      }
+    },
+    "labels": {
+      "deepseek-official": {
+        "title": {
+          "en": "DeepSeek Official",
+          "zh-cn": "DeepSeek 官方"
+        }
+      },
+      "experimental": {
+        "title": {
+          "en": "Experimental",
+          "zh-cn": "实验性"
+        }
+      }
+    },
+    "sortKeys": {
+      "priority": {
+        "title": {
+          "en": "Priority",
+          "zh-cn": "推荐顺序"
+        },
+        "order": "asc"
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "@deepseek-ai/dsh-experimental-ralph-bundle",
+      "title": {
+        "en": "Ralph Loop",
+        "zh-cn": "Ralph 循环任务"
+      },
+      "description": {
+        "en": "Run explicitly requested repeated work with fresh agents.",
+        "zh-cn": "使用独立上下文的新 Agent 重复执行用户明确指定的任务。"
+      },
+      "author": "DeepSeek AI",
+      "metadata": {
+        "category": "automation",
+        "keywords": ["ralph", "loop", "agent", "循环", "自动化"],
+        "labels": ["deepseek-official", "experimental"],
+        "sortKeys": { "priority": 10 }
+      }
+    },
+    {
+      "name": "@deepseek-ai/dsh-experimental-terminal-bundle",
+      "title": {
+        "en": "Persistent Terminal",
+        "zh-cn": "持久化终端"
+      },
+      "description": {
+        "en": "Run long-lived commands through a managed terminal tool.",
+        "zh-cn": "通过受管终端工具执行长时间运行的命令。"
+      },
+      "author": "DeepSeek AI",
+      "metadata": {
+        "category": "developer",
+        "keywords": ["terminal", "command", "shell", "终端", "命令"],
+        "labels": ["deepseek-official", "experimental"],
+        "sortKeys": { "priority": 20 }
+      }
+    }
+  ]
+}
